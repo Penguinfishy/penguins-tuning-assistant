@@ -29,13 +29,14 @@ struct SPLWalkView: View {
                     Image(systemName: "gauge.with.dots.needle.67percent").font(.system(size: 48)).foregroundStyle(theme.accent)
                     Text("\(model.activeSpeakers.count) speakers × a quiet start, then \(SPLWalkPlan.defaultTargets.dropFirst().map { "\(Int($0))" }.joined(separator: ", ")) dB")
                         .font(.system(size: 15, weight: .semibold))
-                    Text("Starts quiet. The app learns each speaker from the lower steps and predicts the next one so it never overshoots \(Int(SafetyLimits.hardCeilingSPL)) dB. Tick \"distortion\" if you hear it and that speaker stops there.")
+                    Text("Each step starts quiet and you turn it up until your meter reads the target. The app learns each speaker from the earlier steps and won't let a step go more than 3 dB past its prediction, so it never overshoots \(Int(SafetyLimits.hardCeilingSPL)) dB. Tick \"distortion\" if you hear it and that speaker stops there.")
                         .font(.system(size: 13)).foregroundStyle(theme.textDim).multilineTextAlignment(.center).frame(maxWidth: 520)
-                    Button(model.session.splWalk == nil ? "Start the walk-through" : "Continue the walk-through") {
+                    GatedButton(title: model.session.splWalk == nil ? "Start the walk-through" : "Continue the walk-through",
+                                blockedReason: !model.canMeasure ? nil : ((model.demoMode || model.micsLocked) ? nil : "lock your mic levels first (Mic Setup, step 3)"),
+                                style: AccentButtonStyle(large: true)) {
                         model.withSafetyWarning { model.startSPLWalk(); started = true; focused = true }
                     }
-                    .buttonStyle(AccentButtonStyle(large: true))
-                    .disabled(!(model.demoMode || model.micsLocked) || !model.canMeasure)
+                    .disabled(!model.canMeasure)
                 }
                 .frame(maxWidth: .infinity).padding(40).panel()
             } else if let r = model.currentWalkReading {
@@ -53,13 +54,14 @@ struct SPLWalkView: View {
     func walkCard(_ r: SPLReading) -> some View {
         let sp = model.speaker(r.speaker)
         let w = model.session.splWalk!
-        let doneCount = w.readings.filter { $0.typed != nil }.count
-        return VStack(spacing: 20) {
-            // Progress strip
+        let kind = w.kind(of: r)
+        let doneCount = w.readings.filter { w.value(of: $0) != nil }.count
+        let needsMeter = kind == .manualQuiet || kind == .rampAndConfirm || kind == .autoTopCheck || model.walkMicReading == nil
+        return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 3) {
                 ForEach(Array(w.readings.enumerated()), id: \.offset) { i, x in
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(i == model.splWalkIndex ? theme.accent : (x.typed != nil ? theme.good.opacity(0.7) : (w.isAllowed(speaker: x.speaker, target: x.targetSPL) ? theme.panelRaised : theme.bad.opacity(0.3))))
+                        .fill(i == model.splWalkIndex ? theme.accent : (w.value(of: x) != nil ? theme.good.opacity(0.7) : (w.isAllowed(speaker: x.speaker, target: x.targetSPL) ? theme.panelRaised : theme.bad.opacity(0.3))))
                         .frame(height: 6)
                 }
             }
@@ -68,55 +70,84 @@ struct SPLWalkView: View {
                     Text("SPEAKER").font(.system(size: 11, weight: .bold)).foregroundStyle(theme.textDim)
                     HStack(spacing: 10) {
                         Circle().fill(theme.color(forSpeaker: r.speaker)).frame(width: 16, height: 16)
-                        Text(sp?.displayName ?? r.speaker).font(.system(size: 44, weight: .bold))
+                        Text(sp?.displayName ?? r.speaker).font(.system(size: 40, weight: .bold))
                     }
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 4) {
-                    Text(r.stepIndex == 0 ? "QUIET START" : "AIMING FOR").font(.system(size: 11, weight: .bold)).foregroundStyle(theme.textDim)
-                    Text(r.stepIndex == 0 ? "Probe" : "\(Int(r.targetSPL)) dB").font(.system(size: 44, weight: .bold, design: .rounded)).foregroundStyle(r.targetSPL >= 85 ? theme.warn : theme.text)
+                    Text("TARGET AT THE SEAT").font(.system(size: 11, weight: .bold)).foregroundStyle(theme.textDim)
+                    Text(String(format: "%g dB(%@)", r.targetSPL, weighting.rawValue)).font(.system(size: 40, weight: .bold, design: .rounded))
+                        .foregroundStyle(r.targetSPL >= 79 ? theme.warn : theme.text)
                 }
             }
+            Text(instruction(kind, r)).font(.system(size: 14)).fixedSize(horizontal: false, vertical: true)
+            PinkLevelControl(weighting: weighting)
+            HStack(spacing: 12) {
+                if let m = model.walkMicCorrected {
+                    Label(String(format: "Mic reads %.1f dB", m), systemImage: "mic.fill").font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(abs(m - r.targetSPL) <= 0.7 ? theme.good : theme.text)
+                }
+                if kind == .rampAndConfirm || kind == .auto || kind == .autoTopCheck {
+                    if model.walkRamping {
+                        ProgressView().controlSize(.small)
+                        Text("Ramping up slowly…").font(.system(size: 12)).foregroundStyle(theme.textDim)
+                        Button("Stop ramp") { model.stopWalkRamp() }.buttonStyle(AccentButtonStyle(color: theme.bad))
+                    } else if model.walkMicReading != nil {
+                        Button(String(format: "Auto ramp to %g dB", r.targetSPL)) { model.startWalkRamp(autoRecord: kind == .auto) }
+                            .buttonStyle(AccentButtonStyle())
+                    }
+                }
+                Spacer()
+            }
             HStack(spacing: 14) {
-                TextField("Type your meter reading, press Enter", text: $text)
-                    .font(.system(size: 28, weight: .semibold, design: .monospaced))
+                TextField(needsMeter ? "Type your meter reading, press Enter" : "Optional: your meter reading. Enter accepts the mic", text: $text)
+                    .font(.system(size: 24, weight: .semibold, design: .monospaced))
                     .textFieldStyle(.plain)
-                    .padding(14)
+                    .padding(12)
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.3)))
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.accent, lineWidth: 2))
                     .focused($focused)
-                    .onSubmit { submit() }
+                    .onSubmit { submit(needsMeter: needsMeter) }
                 Picker("", selection: $weighting) { Text("dB(C)").tag(SPLWeighting.c); Text("dB(A)").tag(SPLWeighting.a) }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 140)
+                    .pickerStyle(.segmented).labelsHidden().frame(width: 130)
             }
             HStack {
-                Toggle("I hear distortion", isOn: $distortion).toggleStyle(.checkbox)
-                if let s = model.liveSPL { Text(String(format: "Mic reads %.1f dB(%@)", s, model.splWeighting.rawValue)).font(.system(size: 12)).foregroundStyle(theme.textDim) }
+                Button { model.submitWalkReading(Double(text), weighting: weighting, distortion: true); text = "" } label: {
+                    Label("I hear distortion: stop this speaker", systemImage: "waveform.badge.exclamationmark")
+                }.buttonStyle(SubtleButtonStyle())
                 if let d = model.demoSuggestedReading() {
-                    Button(String(format: "Demo: use %.1f", d)) { text = String(d) }.buttonStyle(SubtleButtonStyle())
+                    Button(String(format: "Demo meter: %.1f", d)) { text = String(d) }.buttonStyle(SubtleButtonStyle())
                 }
                 Spacer()
-                Text(String(format: "Output %.1f dBFS", r.outputDBFS)).font(.system(size: 11, design: .monospaced)).foregroundStyle(theme.textFaint)
-            }
-            HStack {
                 Button { model.walkBack(); focused = true } label: { Label("Back", systemImage: "chevron.left") }.buttonStyle(SubtleButtonStyle())
-                Spacer()
                 Text("\(doneCount) of \(w.readings.count)").font(.system(size: 12)).foregroundStyle(theme.textDim)
-                Spacer()
-                Button { model.walkForward(); focused = true } label: { Label("Forward", systemImage: "chevron.right") }.buttonStyle(SubtleButtonStyle())
+                Button { model.walkForward(); focused = true } label: { Label("Skip", systemImage: "chevron.right") }.buttonStyle(SubtleButtonStyle())
             }
         }
-        .padding(28)
+        .padding(24)
         .panel(padding: 0)
         .onAppear { focused = true }
     }
 
-    func submit() {
-        guard let v = Double(text.replacingOccurrences(of: ",", with: ".")) else {
-            model.banner(.warning, "That isn't a number", "Type just the dB reading, like 70.5")
-            return
+    func instruction(_ k: SPLWalkPlan.StepKind, _ r: SPLReading) -> String {
+        switch k {
+        case .manualQuiet: return "It starts quiet. Turn it up (buttons or ⌘↑) until your meter reads \(Int(r.targetSPL)). Type what your meter says and press Enter. The mic's reading is shown next to it for comparison."
+        case .confirm: return "The app now plays what it predicts is \(Int(r.targetSPL)) dB. Does your meter agree? Type your meter reading and press Enter (or press Enter to accept the mic)."
+        case .rampAndConfirm: return "Press Auto ramp: the app brings it up slowly until the mic reads 70. Then check your meter, type the reading, and press Enter. After this the app keeps going on its own."
+        case .auto: return String(format: "Automatic: ramping to %g dB and reading the mic. Steps get smaller as it gets louder. Press Stop ramp or the distortion button any time.", r.targetSPL)
+        case .autoTopCheck: return String(format: "Top of the walk (%g dB, the hard ceiling). Once it stops, check your real meter and type the reading. That loud-end check corrects the mic for the levels in between.", r.targetSPL)
         }
-        model.submitWalkReading(v, weighting: weighting, distortion: distortion)
+    }
+
+    func submit(needsMeter: Bool) {
+        let t = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        if t.isEmpty && !needsMeter {
+            model.submitWalkReading(nil, weighting: weighting, distortion: false)
+        } else if let v = Double(t) {
+            model.submitWalkReading(v, weighting: weighting, distortion: false)
+        } else {
+            model.banner(.warning, "That isn't a number", "Type just the dB reading, like 70.5"); return
+        }
         text = ""; distortion = false
         focused = true
     }

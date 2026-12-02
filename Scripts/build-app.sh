@@ -21,12 +21,15 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$EXE"
 
-echo "▸ Drawing the app icon…"
-ICONSET="build/AppIcon.iconset"
-rm -rf "$ICONSET"
-"$APP/Contents/MacOS/$EXE" --render-icon "$ICONSET"
+# App icon: the artwork in Resources/AppIcon.iconset; falls back to the drawn icon if that folder is missing.
+ICONSET="Resources/AppIcon.iconset"
+if [[ ! -d "$ICONSET" ]]; then
+  echo "▸ Drawing the app icon…"
+  ICONSET="build/AppIcon.iconset"
+  rm -rf "$ICONSET"
+  "$APP/Contents/MacOS/$EXE" --render-icon "$ICONSET"
+fi
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
-cp Resources/AppIcon.svg "$APP/Contents/Resources/" 2>/dev/null || true
 cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 
 # Written only by "Create to Install.command" so the first launch can tidy up the build source.

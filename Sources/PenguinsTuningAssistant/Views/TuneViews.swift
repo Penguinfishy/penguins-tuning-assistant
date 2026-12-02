@@ -200,6 +200,10 @@ struct EQView: View {
                 Picker("Speaker", selection: $speakerName) { ForEach(model.activeSpeakers, id: \.name) { Text($0.displayName).tag($0.name) } }.frame(width: 240)
                 Stepper("Bells: \(model.speaker(speakerName).map { model.bellCount(for: $0) } ?? 10)",
                         value: Binding(get: { model.speaker(speakerName).map { model.bellCount(for: $0) } ?? 10 }, set: { model.bellCounts[speakerName] = $0 }), in: 1...32)
+                Picker("Up to", selection: $model.eqFitToHz) { ForEach([8000.0, 12000, 16000, 20000], id: \.self) { Text(formatHz($0)).tag($0) } }.frame(width: 120)
+                Stepper(String(format: "Max boost %.0f dB", model.eqMaxBoostDB), value: $model.eqMaxBoostDB, in: 0...12).frame(width: 160)
+                Picker("Narrowest", selection: $model.eqMinWidthOct) { ForEach([0.05, 0.08, 0.12, 0.2], id: \.self) { Text(String(format: "%.2f oct", $0)).tag($0) } }.frame(width: 150)
+                    .help("Narrower bells can chase sharp peaks (often hardware resonances). Deep room nulls are still never boosted.")
                 Button(fitting ? "Fitting…" : "Fit bells") { runFit() }.buttonStyle(AccentButtonStyle()).disabled(measurement == nil || fitting)
                 Spacer()
                 Button("Save bells as new tuning") {
@@ -289,7 +293,7 @@ struct EQView: View {
         guard let m = measurement, let sp = model.speaker(speakerName) else { return }
         fitting = true
         let s = model.currentSettings[speakerName] ?? SpeakerSettings()
-        var opts = FitOptions()
+        var opts = model.eqFitOptions
         opts.bandCount = model.bellCount(for: sp)
         if sp.isSub { opts.fitFromHz = 20; opts.fitToHz = min(s.lowPass?.frequencyHz ?? 150, 200) * 1.2 }
         else if let hp = s.highPass { opts.fitFromHz = hp.frequencyHz * 0.9 }
@@ -330,8 +334,11 @@ struct LevelSweepView: View {
             HStack(alignment: .top) {
                 SectionTitle(title: "Level Sweeps", subtitle: "About 10 sweeps per speaker from 60 up to 85 dB SPL (about 2.8 dB per step), quietest first. Slide to see how each speaker changes with level. Set the preamps for the loudest step so the mics don't clip.")
                 Spacer()
-                Button("Run level sweeps") { model.withSafetyWarning { model.runLevelSweeps(speakers: model.activeSpeakers.filter { selected.contains($0.name) }) } }
-                    .buttonStyle(AccentButtonStyle(large: true)).disabled(selected.isEmpty || !model.canMeasure)
+                GatedButton(title: "Run level sweeps", blockedReason: (model.demoMode || model.splWalkDone) ? nil : "do the SPL walk first (it keeps sweeps under 80 dB)",
+                            style: AccentButtonStyle(large: true)) {
+                    model.withSafetyWarning { model.runLevelSweeps(speakers: model.activeSpeakers.filter { selected.contains($0.name) }, force: true) }
+                }
+                .disabled(selected.isEmpty || !model.canMeasure)
             }
             HStack {
                 Text("Speakers:").foregroundStyle(theme.textDim)

@@ -103,9 +103,9 @@ final class AppModel: ObservableObject {
     @Published var demoMode: Bool { didSet { defaults.set(demoMode, forKey: "demoMode"); demoChanged() } }
     @Published var saveFolder: URL? { didSet { defaults.set(saveFolder?.path, forKey: "saveFolder") } }
     @Published var meterZones = MeterZones()
-    @Published var tapMarginDB: Double = 12
+    @Published var tapMarginDB: Double = 10
     @Published var splMismatchThresholdDB: Double = 1
-    @Published var outputCeilingDBFS: Double = -10 { didSet { audio.setCeiling(dBFS: outputCeilingDBFS) } }
+    @Published var outputCeilingDBFS: Double = -12 { didSet { audio.setCeiling(dBFS: outputCeilingDBFS) } }
     @Published var runSettings = RunPlanSettings()
 
     // MARK: Navigation
@@ -119,6 +119,8 @@ final class AppModel: ObservableObject {
     @Published var audioError: String?
     @Published var sampleRate: Double = 0
     @Published var inputLevels: [LevelReading] = []
+    /// Unsmoothed per-tick input levels (for tap detection).
+    var rawInputLevels: [LevelReading] = []
     @Published var outputLevels: [LevelReading] = []
     @Published var testingOutput: Int?
     @Published var micPermission: Bool?
@@ -163,7 +165,22 @@ final class AppModel: ObservableObject {
     var realRigID: UUID?
     @Published var preampCards: [UUID: PreampCard] = [:]
     @Published var preampNoiseOutput: Int?
+    /// Step 2 of Mic Setup: the pink-noise level the user confirmed reads 70 dB on their real meter.
+    @Published var pinkAt70: (channel: Int, levelDBFS: Double, weighting: SPLWeighting)?
     @Published var splWalkIndex = 0
+    @Published var walkRamping = false
+    /// Airplane / noise pause during a run: the current sweep is thrown away and rerun after Resume.
+    @Published var noisePaused = false
+    var noisePauseStarted: Date?
+    /// Set when a pause lasted long enough that the whole speaker's sweeps should be redone.
+    var rerunSpeakerAfterPause = false
+    /// Test bench: double-click a blocked button to run it anyway (logged). Off by default.
+    @Published var testBench: Bool { didSet { defaults.set(testBench, forKey: "testBench") } }
+    @Published var eqFitToHz: Double = 16_000
+    @Published var eqMaxBoostDB: Double = 6
+    @Published var eqMinWidthOct: Double = 0.12
+    @Published var walkAutoContinue = false
+    var walkRampTask: Task<Void, Never>?
     @Published var runLiveCurves: [String: FrequencyResponse] = [:]
     @Published var runStatusLine = ""
     @Published var compareResults: [String: CompareResult] = [:]
@@ -198,6 +215,14 @@ final class AppModel: ObservableObject {
     var runTask: Task<Void, Never>?
     var cancelRequested = false
     var splSmoothed: Double = 0
+    var inBallistics = MeterBallistics()
+    var outBallistics = MeterBallistics()
+    /// Pink-noise level control (the "turn it up until your meter reads the target" fader).
+    @Published var pinkLevelDBFS: Double = SafetyLimits.firstStepDBFS
+    @Published var pinkChannel: Int?
+    @Published var pinkTargetSPL: Double = SafetyLimits.baseSPL
+    /// Highest level the fader may reach right now (from earlier readings, plus a small margin).
+    @Published var pinkMaxDBFS: Double = SafetyLimits.absoluteOutputCeilingDBFS - PinkNoiseGenerator.crestFactorDB
     var virtualRoom = VirtualRoom()
     let defaults = UserDefaults.standard
 
@@ -207,6 +232,7 @@ final class AppModel: ObservableObject {
         showSafetyWarning = d.object(forKey: "showSafetyWarning") as? Bool ?? true
         hasCompletedWizard = d.bool(forKey: "hasCompletedWizard")
         demoMode = d.object(forKey: "demoMode") as? Bool ?? false
+        testBench = d.bool(forKey: "testBench")
         saveFolder = d.string(forKey: "saveFolder").map { URL(fileURLWithPath: $0) }
         var r = RigProfile(name: "My rig", layout: SpeakerLayout(preset: .s21), mode: .mainsLRS)
         if let data = d.data(forKey: "rigProfiles"), let list = try? JSONDecoder().decode([RigProfile].self, from: data), let first = list.first {

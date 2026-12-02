@@ -193,6 +193,9 @@ public struct MicSlot: Codable, Equatable, Identifiable, Hashable, Sendable {
     /// Weight in the spatial average. The seat mic weighs most.
     public var weight: Double
     public var lockedLevelDBFS: Double?
+    /// dBFS (RMS) → dB SPL for this mic, set when it is locked against pink noise at 70 dB. Lets every mic in the
+    /// cluster read the same SPL even if their preamps sit at different gains.
+    public var splOffsetDB: Double?
     public var calibrationName: String?
 
     public init(id: UUID = UUID(), name: String, colorHex: String, inputChannel: Int? = nil, offsetInches: [Double] = [0, 0, 0], weight: Double = 1) {

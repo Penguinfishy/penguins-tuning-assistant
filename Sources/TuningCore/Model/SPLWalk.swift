@@ -31,7 +31,44 @@ public struct SPLWalkPlan: Codable, Equatable, Sendable {
 
     /// Default: a quiet probe step first (fixed low output, to learn the speaker), then the 70 dB base, then up to the ceiling.
     /// The 60 → 85 dB level-dependence test lives elsewhere.
-    public static let defaultTargets: [Double] = [60, 70, 75, 80, 85]
+    /// 60 and 65 are set and confirmed by hand; from 70 the app ramps itself, in smaller steps the louder it gets.
+    public static let defaultTargets: [Double] = [60, 65, 70, 73, 75.5, 77.5, 79, 80]
+
+    public enum StepKind: Equatable, Sendable {
+        case manualQuiet      // 60: turn up by hand until the meter reads it; meter reading required
+        case confirm          // 65: app plays its prediction; confirm with the meter (or accept the mic)
+        case rampAndConfirm   // 70: app ramps itself up to it; confirm with the meter
+        case auto             // above 70: app ramps and records the mic by itself
+        case autoTopCheck     // the top (80): app ramps; check the real meter at the loud extreme
+    }
+
+    public func kind(of r: SPLReading) -> StepKind {
+        if r.targetSPL <= 60 { return .manualQuiet }
+        if r.targetSPL < SafetyLimits.baseSPL { return .confirm }
+        if r.targetSPL == SafetyLimits.baseSPL { return .rampAndConfirm }
+        let top = readings(for: r.speaker).map(\.targetSPL).max() ?? r.targetSPL
+        return r.targetSPL >= top ? .autoTopCheck : .auto
+    }
+
+    /// Mic correction from the steps where both the real meter and the mic were read (the quiet and loud ends):
+    /// meter − mic, interpolated by level and clamped, so the mic can stand in for the meter in between.
+    public func micCompensation(atSPL spl: Double) -> Double {
+        let pts = readings.compactMap { r -> (Double, Double)? in
+            guard let c = r.asC?.value, let m = r.micReadingSPL else { return nil }
+            return (c, c - m)
+        }.sorted { $0.0 < $1.0 }
+        guard let first = pts.first, let last = pts.last else { return 0 }
+        if pts.count == 1 || last.0 - first.0 < 3 { return (pts.map(\.1).reduce(0, +) / Double(pts.count)).clamped(-6, 6) }
+        let t = ((spl - first.0) / (last.0 - first.0)).clamped(0, 1)
+        return (first.1 + t * (last.1 - first.1)).clamped(-6, 6)
+    }
+
+    /// The level to use for a step: the meter reading if typed, otherwise the mic reading corrected toward the meter.
+    public func value(of r: SPLReading) -> Double? {
+        if let c = r.asC?.value { return c }
+        guard let m = r.micReadingSPL else { return nil }
+        return m + micCompensation(atSPL: m)
+    }
     public static let probeTarget: Double = 60
 
     public init(speakers: [String], targets: [Double] = SPLWalkPlan.defaultTargets, meterDescription: String = "") {
@@ -53,7 +90,7 @@ public struct SPLWalkPlan: Codable, Equatable, Sendable {
     /// Least-squares fit of SPL(C) vs output dBFS for a speaker. Slope defaults to 1 dB/dB until two readings exist.
     public func fit(for speaker: String) -> (slope: Double, intercept: Double)? {
         let pts = readings(for: speaker).compactMap { r -> (Double, Double)? in
-            guard let c = r.asC?.value else { return nil }
+            guard let c = value(of: r) else { return nil }
             return (r.outputDBFS, c)
         }
         guard let first = pts.first else { return nil }
@@ -72,7 +109,7 @@ public struct SPLWalkPlan: Codable, Equatable, Sendable {
         guard let f = fit(for: speaker) else { return nil }
         let slope = max(f.slope, 1.0)
         // Anchor on the last reading to avoid extrapolating the intercept
-        guard let last = readings(for: speaker).last(where: { $0.typed != nil }), let c = last.asC?.value else { return nil }
+        guard let last = readings(for: speaker).last(where: { value(of: $0) != nil }), let c = value(of: last) else { return nil }
         let out = last.outputDBFS + (target - c) / slope
         return min(out, SafetyLimits.absoluteOutputCeilingDBFS)
     }
@@ -97,7 +134,7 @@ public struct SPLWalkPlan: Codable, Equatable, Sendable {
     /// Where the speaker stops tracking the output level (compression or limiting).
     public func compressionPoint(for speaker: String) -> Double? {
         let pts = readings(for: speaker).compactMap { r -> (Double, Double)? in
-            guard let c = r.asC?.value else { return nil }
+            guard let c = value(of: r) else { return nil }
             return (r.outputDBFS, c)
         }.sorted { $0.0 < $1.0 }
         guard pts.count >= 3 else { return nil }
@@ -126,6 +163,22 @@ public enum TapAssign {
             let second = sorted[1]
             if top.value - second.value < marginDB { return .tooClose(channels: [top.key, second.key]) }
         }
+        return .assigned(channel: top.key)
+    }
+
+    /// Decides from each channel's raw peak series during the tap window. Each channel is judged by how far its
+    /// loudest moment rises above its OWN quiet floor, so mics on different preamp gains compare fairly.
+    public static func decide(series: [Int: [Double]], marginDB: Double = 10, minimumRiseDB: Double = 12) -> Outcome {
+        var rise: [Int: Double] = [:]
+        for (ch, s) in series where !s.isEmpty {
+            let sorted = s.sorted()
+            let floor = sorted[sorted.count / 2]
+            let r = (sorted.last ?? floor) - floor
+            if r >= minimumRiseDB { rise[ch] = r }
+        }
+        let ranked = rise.sorted { $0.value > $1.value }
+        guard let top = ranked.first else { return .nothingHeard }
+        if ranked.count > 1, top.value - ranked[1].value < marginDB { return .tooClose(channels: [top.key, ranked[1].key]) }
         return .assigned(channel: top.key)
     }
 

@@ -29,9 +29,9 @@ final class RenderState: @unchecked Sendable {
     var rampPerSample: Float = 1.0 / 9600
     var ceilingLinear: Float = Float(SafetyLimits.absoluteOutputCeilingDBFS.dBToLinear)
     // Pink noise state
-    var pinkB = [Double](repeating: 0, count: 7)
-    var rng = SplitMix64(seed: 7)
+    var pinkGen = PinkNoiseGenerator(seed: 7)
     var pinkScale = 1.0
+    var pinkTarget = 1.0
     // One-shot buffer
     var oneShot: [(channel: Int, samples: [Float])] = []
     var oneShotLength = 0
@@ -193,15 +193,8 @@ public final class AudioRig: @unchecked Sendable {
                 if s.phase > 2 * Double.pi { s.phase -= 2 * Double.pi }
                 if let p = out(ch) { p[i] = limit(v * g, ceiling, s) }
             case .pink(let ch, _):
-                let white = s.rng.nextDouble() * 2 - 1
-                s.pinkB[0] = 0.99886 * s.pinkB[0] + white * 0.0555179
-                s.pinkB[1] = 0.99332 * s.pinkB[1] + white * 0.0750759
-                s.pinkB[2] = 0.96900 * s.pinkB[2] + white * 0.1538520
-                s.pinkB[3] = 0.86650 * s.pinkB[3] + white * 0.3104856
-                s.pinkB[4] = 0.55000 * s.pinkB[4] + white * 0.5329522
-                s.pinkB[5] = -0.7616 * s.pinkB[5] - white * 0.0168980
-                let pink = s.pinkB[0] + s.pinkB[1] + s.pinkB[2] + s.pinkB[3] + s.pinkB[4] + s.pinkB[5] + s.pinkB[6] + white * 0.5362
-                s.pinkB[6] = white * 0.115926
+                let pink = s.pinkGen.next() // unit RMS
+                s.pinkScale += (s.pinkTarget - s.pinkScale) * 0.0005 // ~20 ms glide at 48–96 kHz
                 if let p = out(ch) { p[i] = limit(Float(pink * s.pinkScale) * g, ceiling, s) }
             case .oneShot:
                 if s.oneShotIndex < s.oneShotLength {
@@ -232,10 +225,16 @@ public final class AudioRig: @unchecked Sendable {
     }
 
     @inline(__always)
+    /// Soft-knee limiter: below 70 % of the ceiling the signal is untouched; above it, it bends smoothly toward
+    /// the ceiling instead of clipping flat (hard clipping is what makes clicks and pops). Never exceeds the ceiling.
     private static func limit(_ v: Float, _ c: Float, _ s: RenderState) -> Float {
-        if v > c { s.limiterHits += 1; return c }
-        if v < -c { s.limiterHits += 1; return -c }
-        return v
+        let a = abs(v)
+        let knee = c * 0.7
+        if a <= knee { return v }
+        if a > c { s.limiterHits += 1 }
+        let over = (a - knee) / (c - knee)
+        let shaped = knee + (c - knee) * tanhf(over)
+        return v < 0 ? -shaped : shaped
     }
 
     // MARK: Program control
@@ -256,8 +255,9 @@ public final class AudioRig: @unchecked Sendable {
         case .tone(_, _, _):
             state.program = p; state.targetGain = 1
         case .pink(_, let lvl):
-            // Kellet pink has ~0.11 RMS at unit white; scale to requested RMS
-            state.pinkScale = lvl.dBToLinear / 0.11
+            // The generator is unit RMS, so the scale is exactly the requested RMS level.
+            state.pinkScale = lvl.dBToLinear
+            state.pinkTarget = lvl.dBToLinear
             state.program = p; state.targetGain = 1
         case .oneShot, .media:
             state.program = p; state.targetGain = 1
@@ -279,7 +279,23 @@ public final class AudioRig: @unchecked Sendable {
     }
 
     public func playTestTone(channel: Int) { setProgram(.tone(channel: channel, frequency: 1000, levelDBFS: SafetyLimits.testToneDBFS)) }
-    public func playPink(channel: Int, levelDBFS: Double) { setProgram(.pink(channel: channel, levelDBFS: min(levelDBFS, SafetyLimits.absoluteOutputCeilingDBFS))) }
+    /// Pink noise at an RMS level. Capped so its peaks (≈14 dB above RMS) stay under the absolute ceiling.
+    public func playPink(channel: Int, levelDBFS: Double) {
+        let cap = SafetyLimits.absoluteOutputCeilingDBFS - PinkNoiseGenerator.crestFactorDB
+        setProgram(.pink(channel: channel, levelDBFS: min(levelDBFS, cap)))
+    }
+
+    /// Changes the level of the pink noise already playing, smoothly (no restart, no jump).
+    public func setPinkLevel(_ levelDBFS: Double) {
+        let cap = SafetyLimits.absoluteOutputCeilingDBFS - PinkNoiseGenerator.crestFactorDB
+        os_unfair_lock_lock(&state.lock)
+        if case .pink(let ch, _) = state.program {
+            let lv = min(levelDBFS, cap)
+            state.program = .pink(channel: ch, levelDBFS: lv)
+            state.pinkTarget = lv.dBToLinear
+        }
+        os_unfair_lock_unlock(&state.lock)
+    }
 
     /// Plays multichannel media (already processed through the virtual DSP) on the device outputs.
     public func playMedia(_ channels: [[Float]], loop: Bool) {

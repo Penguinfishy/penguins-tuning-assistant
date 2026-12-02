@@ -17,6 +17,7 @@ extension AppModel {
         let name = speakers.map(\.name).joined(separator: "+")
         if demoMode {
             try await Task.sleep(nanoseconds: 120_000_000)
+            try await waitWhileNoisePaused()
             if cancelRequested { throw SafetyStop(reason: "Stopped by you.") }
             if speakers.count == 1 {
                 return virtualRoom.measure(speakers[0], mics: rig.mics.filter { $0.inputChannel != nil }.isEmpty ? MicSlot.defaults : rig.mics.filter { $0.inputChannel != nil },
@@ -50,8 +51,15 @@ extension AppModel {
         var attempt = 0
         while true {
             attempt += 1
-            let res = try await audio.playAndRecord(outputs: outputs, inputs: inputs, tailSeconds: runSettings.tailSeconds,
-                                                    cancel: { [weak self] in self?.cancelRequested ?? true })
+            try await waitWhileNoisePaused()
+            let res: (recordings: [[Double]], blockPeaks: [[Float]])
+            do {
+                res = try await audio.playAndRecord(outputs: outputs, inputs: inputs, tailSeconds: runSettings.tailSeconds,
+                                                    cancel: { [weak self] in (self?.cancelRequested ?? true) || (self?.noisePaused ?? false) })
+            } catch AudioRigError.cancelled where noisePaused && !cancelRequested {
+                addLog(.rerun, "\(name) \(tag): sweep thrown away (noise pause). It reruns after Resume.")
+                continue
+            }
             // Noise sentinel: throw out and re-run sweeps that overlapped a loud outside event.
             if let sIdx = rig.sentinelInput.flatMap({ inputs.firstIndex(of: $0) }) {
                 let lv = res.blockPeaks.map { sIdx < $0.count ? Double($0[sIdx]).linearToDB : -120 }
@@ -77,7 +85,7 @@ extension AppModel {
                 if let thd = r.thdPercent, thd > 10 {
                     banner(.warning, "Possible distortion on \(name)", String(format: "About %.0f%% harmonic distortion. The app keeps going; you decide if it's too much.", thd))
                 }
-                perMic[slot.name] = r.response.offset(by: splOffsetDB ?? 0)
+                perMic[slot.name] = r.response.offset(by: slot.splOffsetDB ?? splOffsetDB ?? 0)
                 results.append(r)
                 weights.append(slot.weight)
             }
@@ -101,6 +109,38 @@ extension AppModel {
         first.response.phaseDeg = ms[0].response.phaseDeg
         first.arrivalMs = ms.map(\.arrivalMs).reduce(0, +) / Double(ms.count)
         return first
+    }
+
+    /// EQ fit settings from the EQ Bells page (range, boost, narrowest bell).
+    var eqFitOptions: FitOptions {
+        var o = FitOptions()
+        o.fitToHz = eqFitToHz
+        o.maxBoostDB = eqMaxBoostDB
+        o.minBandwidthOct = eqMinWidthOct
+        return o
+    }
+
+    // MARK: Airplane / noise pause
+
+    /// Pauses the run right away (the sweep in progress is discarded) or resumes it.
+    func toggleNoisePause() {
+        if noisePaused {
+            let dur = Date().timeIntervalSince(noisePauseStarted ?? Date())
+            noisePaused = false
+            if dur > 60 { rerunSpeakerAfterPause = true }
+            addLog(.rerun, String(format: "Noise pause ended after %.0f s: %@", dur, dur > 60 ? "redoing the whole speaker" : "rerunning the interrupted sweep"))
+            banner(.info, "Resumed", dur > 60 ? "That was a long pause, so this speaker's sweeps are redone." : "The interrupted sweep is rerun.")
+        } else {
+            noisePaused = true
+            noisePauseStarted = Date()
+            audio.setProgram(.silence, immediate: true)
+            addLog(.rerun, "Noise pause (airplane): current sweep discarded")
+            banner(.warning, "Paused for noise", "Press Resume when it's quiet. Short pause: the sweep reruns. Over a minute: the whole speaker reruns.")
+        }
+    }
+
+    func waitWhileNoisePaused() async throws {
+        while noisePaused && !cancelRequested { try await Task.sleep(nanoseconds: 200_000_000) }
     }
 
     // MARK: Safety
@@ -281,10 +321,19 @@ extension AppModel {
                     }
                     progress("Pass \(p) of \(passes): measuring \(sp.displayName)")
                     var reps: [SpeakerMeasurement] = []
-                    for k in 1...tuningMode.sweepsPerSpeaker {
+                    var k = 1
+                    while k <= tuningMode.sweepsPerSpeaker {
                         if cancelRequested { throw SafetyStop(reason: "Stopped by you.") }
                         let m = try await measure([sp], settings: prev, pass: p * 10 + k, tag: "pass\(p)-sweep\(k)")
+                        if rerunSpeakerAfterPause {
+                            // Long pause: conditions may have changed, so redo this speaker's sweeps from the start.
+                            rerunSpeakerAfterPause = false
+                            reps.removeAll(); k = 1
+                            addLog(.rerun, "\(sp.name): long noise pause, redoing all of this speaker's sweeps")
+                            continue
+                        }
                         reps.append(m)
+                        k += 1
                         addLog(.sweep, String(format: "%@ pass %d sweep %d: arrival %.2f ms, SNR %.0f dB", sp.name, p, k, m.arrivalMs, m.snrDB ?? 0),
                                data: ["speaker": sp.name, "pass": String(p), "sweep": String(k)])
                     }
@@ -343,7 +392,7 @@ extension AppModel {
                 if !state.completedSteps.contains(tuneKey) {
                     progress("Pass \(p): fitting EQ, delay and crossover")
                     let opts = TuningPipeline.Options(mode: tuningMode, bellCounts: Dictionary(uniqueKeysWithValues: speakers.map { ($0.name, bellCount(for: $0)) }),
-                                                      farthest: rig.layout.farthestOrder.first, dspFor: session.dspAssignments, dspTimings: session.dspTimings)
+                                                      farthest: rig.layout.farthestOrder.first, dspFor: session.dspAssignments, dspTimings: session.dspTimings, fit: eqFitOptions)
                     let layout = rig.layout, mode = rig.mode, raw = passRaw
                     let out = await Task.detached(priority: .userInitiated) {
                         TuningPipeline.run(layout: layout, workingMode: mode, measurements: raw, previous: prev, options: opts)
@@ -486,9 +535,9 @@ extension AppModel {
 
     // MARK: Level-dependence sweeps (60 → 85 dB)
 
-    func runLevelSweeps(speakers: [Speaker], steps: Int = 10) {
+    func runLevelSweeps(speakers: [Speaker], steps: Int = 10, force: Bool = false) {
         guard ensureStore() != nil else { return }
-        guard demoMode || splWalkDone else { banner(.warning, "Do the SPL walk first", "Level sweeps use its readings so they never overshoot 85 dB."); return }
+        guard demoMode || splWalkDone || force else { banner(.warning, "Do the SPL walk first", "Level sweeps use its readings so they never overshoot 85 dB."); return }
         cancelRequested = false
         runTask = Task {
             let targets = LevelSweepSet.targets(count: steps)
@@ -604,7 +653,7 @@ extension AppModel {
         guard !raw.isEmpty else { banner(.warning, "Measure first", "Run the basis room test or a full run."); return }
         let prev = currentSettings
         let opts = TuningPipeline.Options(mode: tuningMode, bellCounts: Dictionary(uniqueKeysWithValues: activeSpeakers.map { ($0.name, bellCount(for: $0)) }),
-                                          farthest: rig.layout.farthestOrder.first, dspFor: session.dspAssignments, dspTimings: session.dspTimings)
+                                          farthest: rig.layout.farthestOrder.first, dspFor: session.dspAssignments, dspTimings: session.dspTimings, fit: eqFitOptions)
         let layout = rig.layout, mode = rig.mode
         runPhase = .checkRun(progress: 0.5, step: "Fitting EQ, delay and crossover")
         Task {

@@ -5,131 +5,155 @@ import TuningCore
 struct MicSetupView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.theme) var theme
-    @State private var meterReading = ""
     @State private var meterWeighting: SPLWeighting = .c
-    @State private var calibratingNoise = false
+
+    var assignedMics: [MicSlot] { model.rig.mics.filter { $0.inputChannel != nil } }
+    var calSpeakerName: String { model.rig.speakerOutputs["L"] != nil ? "Left" : (model.activeSpeakers.first { model.rig.speakerOutputs[$0.name] != nil }?.displayName ?? "first") }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            SectionTitle(title: "Mic Setup", subtitle: "In this order: 1) assign each mic with 3 taps, 2) set the preamp levels until the meters go green, 3) calibrate the SPL meter. Mic levels must be locked before any speaker level step.")
+            SectionTitle(title: "Mic Setup", subtitle: "Three steps, in order. Your SPL meter (or phone app) goes right at the listening seat, next to the mics.")
 
-            // 1. Tap to assign
+            // 1. Assign
             VStack(alignment: .leading, spacing: 12) {
-                HStack { stepBadge(1); CardTitle(text: "Tap to assign", icon: "hand.tap") }
-                Text("Pick a slot, then tap the top of that mic 3 times. The loudest input wins (it has to beat the next one by \(Int(model.tapMarginDB)) dB).")
+                StepHeader(n: 1, title: "Tell the app which input each mic is on", done: !assignedMics.isEmpty)
+                Text("Press \"Tap to assign\" on a slot, then tap the top of that mic 3 times within 5 seconds. Or pick the input from the menu on the card.")
                     .font(.system(size: 12)).foregroundStyle(theme.textDim)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], spacing: 12) {
-                    ForEach(model.rig.mics) { mic in MicSlotCard(mic: mic) }
+                    ForEach($model.rig.mics) { $mic in MicSlotCard(mic: $mic) }
                 }
-                if let t = model.tapSession {
-                    TapStatus(session: t)
-                }
+                if let t = model.tapSession { TapStatus(session: t) }
+                Button("Add mic slot") {
+                    let colors = ["#B18CFF", "#3FD2C7", "#FF8A65", "#9CCC65"]
+                    model.rig.mics.append(MicSlot(name: "Mic \(model.rig.mics.count + 1)", colorHex: colors[model.rig.mics.count % colors.count], weight: 1))
+                }.buttonStyle(SubtleButtonStyle())
+            }
+            .panel()
+
+            // 2. Pink to 70 on the real meter
+            VStack(alignment: .leading, spacing: 12) {
+                StepHeader(n: 2, title: "Set the pink noise to 70 dB on your meter", done: model.pinkAt70 != nil)
+                Text("Pink noise plays through the \(calSpeakerName) speaker only. This step just sets a known level for calibrating the mics; the SPL walk-through later does every speaker. It starts quiet: turn it up until your meter at the seat reads 70, then press the green button.")
+                    .font(.system(size: 12)).foregroundStyle(theme.textDim).fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Button("Add mic slot") {
-                        let colors = ["#B18CFF", "#3FD2C7", "#FF8A65", "#9CCC65"]
-                        model.rig.mics.append(MicSlot(name: "Mic \(model.rig.mics.count + 1)", colorHex: colors[model.rig.mics.count % colors.count], weight: 1))
-                    }.buttonStyle(SubtleButtonStyle())
+                    Picker("My meter", selection: $model.splMeterKind) { ForEach(AppModel.MeterKind.allCases) { Text($0.rawValue).tag($0) } }.frame(width: 250)
+                    TextField("Which app or model", text: $model.splMeterDescription).textFieldStyle(.roundedBorder).frame(width: 200)
+                    Picker("", selection: $meterWeighting) { Text("dB(C)").tag(SPLWeighting.c); Text("dB(A)").tag(SPLWeighting.a) }
+                        .pickerStyle(.segmented).labelsHidden().frame(width: 120)
                     Spacer()
+                }
+                if model.splMeterKind == .phoneApp {
+                    Text("Phone apps are the minimum. They vary by phone and are weak in the bass. Use C weighting if your app has it.")
+                        .font(.system(size: 11)).foregroundStyle(theme.warn)
+                }
+                if model.pinkChannel == nil {
+                    Button(model.pinkAt70 == nil ? "Play pink noise (starts quiet)" : "Play pink noise again") {
+                        model.withSafetyWarning {
+                            guard let ch = model.rig.speakerOutputs["L"] ?? model.rig.speakerOutputs.values.min() else {
+                                model.banner(.warning, "Assign a speaker output first", "Devices & Routing."); return
+                            }
+                            model.startPink(channel: ch, startDBFS: model.pinkAt70?.levelDBFS ?? SafetyLimits.firstStepDBFS, targetSPL: SafetyLimits.baseSPL)
+                        }
+                    }
+                    .buttonStyle(AccentButtonStyle()).disabled(assignedMics.isEmpty && !model.demoMode)
+                } else {
+                    PinkLevelControl(weighting: meterWeighting)
+                    HStack {
+                        Button {
+                            model.confirmPinkAt70(weighting: meterWeighting)
+                        } label: {
+                            Label("My meter reads 70, Good", systemImage: "checkmark.circle.fill").font(.system(size: 15, weight: .bold))
+                        }
+                        .buttonStyle(AccentButtonStyle(color: theme.good, large: true))
+                        Spacer()
+                        Button("Stop noise") { model.stopPreampStep() }.buttonStyle(SubtleButtonStyle())
+                    }
+                }
+                if let p = model.pinkAt70 {
+                    Label(String(format: "70 dB(%@) = %.1f dBFS on output %d. Leave the noise playing for step 3.", p.weighting.rawValue, p.levelDBFS, p.channel + 1), systemImage: "checkmark.seal.fill")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.good)
                 }
             }
             .panel()
 
-            // 2. Preamp levels
+            // 3. Match each mic, then lock
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    stepBadge(2); CardTitle(text: "Set mic preamp levels", icon: "dial.medium")
-                    Spacer()
-                    if model.preampNoiseOutput == nil {
-                        Button("Play pink noise") { model.withSafetyWarning { model.startPreampStep(output: nil) } }
-                            .buttonStyle(AccentButtonStyle()).disabled(model.seatMic == nil && !model.demoMode)
-                    } else {
-                        Button("Stop noise") { model.stopPreampStep() }.buttonStyle(AccentButtonStyle(color: theme.bad))
-                    }
-                }
-                Text("Pink noise plays quietly through \(model.rig.speakerOutputs["L"] != nil ? "the left speaker" : "the first speaker"). Turn each preamp knob until its meter sits green for 2 seconds. The card then locks. The app can't see the knob, only its effect, so later sessions flag any channel that drifted more than 1 dB.")
+                StepHeader(n: 3, title: "Match each mic to the 70 dB, then lock it", done: model.micsLocked)
+                Text(model.pinkAt70 == nil
+                     ? "Do step 2 first so the mics can be matched to a known 70 dB. (You can still lock levels without it; they just won't read in dB.)"
+                     : "With the pink noise still at 70, turn each mic's preamp knob until its meter is in the green band, then press Lock. Locking sets that mic to read 70 dB. After this, don't touch the preamp knobs.")
                     .font(.system(size: 12)).foregroundStyle(theme.textDim).fixedSize(horizontal: false, vertical: true)
-                HStack(alignment: .bottom, spacing: 18) {
-                    ForEach(model.rig.mics.filter { $0.inputChannel != nil }) { mic in PreampCardView(mic: mic) }
-                    if model.rig.mics.allSatisfy({ $0.inputChannel == nil }) {
-                        Text("Assign at least one mic first.").foregroundStyle(theme.textFaint)
-                    }
+                HStack(alignment: .bottom, spacing: 16) {
+                    ForEach(assignedMics) { mic in PreampCardView(mic: mic) }
+                    if assignedMics.isEmpty { Text("Assign at least one mic in step 1.").foregroundStyle(theme.textFaint) }
                     Spacer()
                     VStack(alignment: .leading, spacing: 4) {
-                        Legend(color: theme.good, text: String(format: "Green: %.0f to %.0f dBFS RMS, peaks under %.0f", model.meterZones.greenLowRMS, model.meterZones.greenHighRMS, model.meterZones.greenMaxPeak))
-                        Legend(color: theme.warn, text: "Yellow: near the edge")
-                        Legend(color: theme.bad, text: String(format: "Red: peaks over %.0f dBFS or clipping", model.meterZones.redPeak))
-                        Legend(color: theme.accent, text: String(format: "Too low: under %.0f dBFS", model.meterZones.tooLowRMS))
+                        Legend(color: theme.good, text: String(format: "Green: %.0f to %.0f dBFS (peaks stay clear of clipping)", model.meterZones.greenLowRMS, model.meterZones.greenHighRMS))
+                        Legend(color: theme.warn, text: "Yellow: a bit hot")
+                        Legend(color: theme.bad, text: "Red: clipping, turn the preamp down")
+                        Legend(color: theme.accent, text: "Blue: too low, turn the preamp up")
                     }.font(.system(size: 11))
+                }
+                if !assignedMics.isEmpty && !model.micsLocked {
+                    Button("Lock all mics now") { for m in assignedMics where m.lockedLevelDBFS == nil { model.lockMic(m) } }
+                        .buttonStyle(SubtleButtonStyle())
+                }
+                if model.micsLocked {
+                    Label(model.splOffsetDB != nil
+                          ? "Mics locked and reading SPL. The app now uses them as its level reference (about 80 % trust); the SPL walk-through still checks your real meter at the quiet and loud ends."
+                          : "Mic levels locked (not calibrated to dB, since step 2 wasn't done).", systemImage: "lock.fill")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.good).fixedSize(horizontal: false, vertical: true)
+                    Button("Next: SPL walk-through →") { model.page = .spl }.buttonStyle(AccentButtonStyle())
                 }
             }
             .panel()
 
-            // 3. SPL calibration
-            HStack(alignment: .top, spacing: 16) {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack { stepBadge(3); CardTitle(text: "Calibrate the SPL meter", icon: "gauge.with.needle") }
-                    Text("With pink noise playing at the seat, type what your meter says. The app then reads SPL from your mics, and the meter at the top should match your real meter.")
-                        .font(.system(size: 12)).foregroundStyle(theme.textDim).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Picker("Meter", selection: $model.splMeterKind) { ForEach(AppModel.MeterKind.allCases) { Text($0.rawValue).tag($0) } }.frame(width: 240)
-                        TextField("Which app or model", text: $model.splMeterDescription).textFieldStyle(.roundedBorder)
-                    }
-                    if model.splMeterKind == .phoneApp {
-                        Text("A phone app is the minimum (for example Frequency Analyzer on iPhone). Accuracy varies by phone and app, and phone mics are weak in the bass. Check which weightings your app offers.")
-                            .font(.system(size: 11)).foregroundStyle(theme.warn).fixedSize(horizontal: false, vertical: true)
-                    }
-                    HStack {
-                        Button(calibratingNoise ? "Stop noise" : "Play pink noise") {
-                            if calibratingNoise { model.stopAllOutput(); calibratingNoise = false }
-                            else { model.withSafetyWarning { if let ch = model.rig.speakerOutputs["L"] ?? model.rig.speakerOutputs.values.min() { model.audio.playPink(channel: ch, levelDBFS: -30) }; calibratingNoise = true } }
+            // Mic correction curve (optional)
+            VStack(alignment: .leading, spacing: 12) {
+                CardTitle(text: "Mic correction curve (optional)", icon: "waveform.path")
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("", selection: Binding(get: { model.micKind }, set: { k in if k == .sm58 { model.useSM58Curve() } else { model.micKind = .measurement; if model.micCalibration.isApproximate { model.micCalibration = .flat } } })) {
+                            ForEach(AppModel.MicKind.allCases) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden().frame(width: 360)
+                        Text(model.micCalibration.name).font(.system(size: 13, weight: .semibold))
+                        if let s = model.micCalibration.sensitivityMVPerPa { Text(String(format: "Sensitivity %.2f mV/Pa", s)).font(.system(size: 12)).foregroundStyle(theme.textDim) }
+                        Button("Load calibration file…") {
+                            if let u = model.openFile(types: [.plainText, .text, UTType(filenameExtension: "cal") ?? .data, UTType(filenameExtension: "frd") ?? .data], message: "A mic calibration file (frequency and dB columns, like the ECM8000 files).") {
+                                model.loadMicCalibration(from: u)
+                            }
                         }.buttonStyle(SubtleButtonStyle())
-                        TextField("Meter reading", text: $meterReading).textFieldStyle(.roundedBorder).frame(width: 120)
-                            .onSubmit { submitCal() }
-                        Picker("", selection: $meterWeighting) { ForEach([SPLWeighting.c, .a]) { Text($0.label).tag($0) } }.labelsHidden().frame(width: 80)
-                        Button("Calibrate") { submitCal() }.buttonStyle(AccentButtonStyle()).disabled(Double(meterReading) == nil)
+                        if model.micKind == .sm58 { UnverifiedTag(note: "the built-in SM58 curve is a rough reading of Shure's published response, not measured.") }
                     }
-                    Text("dB(C) is recommended, dB(A) is fine: C is the app's internal reference and A readings are converted with the A→C curve for pink noise (an estimate).")
-                        .font(.system(size: 11)).foregroundStyle(theme.textFaint).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        StatusDot(ok: model.splOffsetDB != nil)
-                        Text(model.splOffsetDB.map { String(format: "Calibrated, offset %.1f dB", $0) } ?? "Not calibrated").font(.system(size: 12, weight: .semibold))
-                    }
-                }
-                .frame(maxWidth: .infinity).panel()
-
-                VStack(alignment: .leading, spacing: 12) {
-                    CardTitle(text: "Mic correction curve", icon: "waveform.path")
-                    Picker("", selection: Binding(get: { model.micKind }, set: { k in if k == .sm58 { model.useSM58Curve() } else { model.micKind = .measurement; if model.micCalibration.isApproximate { model.micCalibration = .flat } } })) {
-                        ForEach(AppModel.MicKind.allCases) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented).labelsHidden()
-                    Text(model.micCalibration.name).font(.system(size: 13, weight: .semibold))
-                    if let s = model.micCalibration.sensitivityMVPerPa { Text(String(format: "Sensitivity %.2f mV/Pa", s)).font(.system(size: 12)).foregroundStyle(theme.textDim) }
                     if !model.micCalibration.points.isEmpty {
                         let grid = FrequencyResponse.logGrid(pointsPerOctave: 12)
                         FRGraph(curves: [GraphCurve(id: "cal", response: FrequencyResponse(frequencies: grid, magnitudeDB: grid.map { model.micCalibration.deviationDB(at: $0) }),
                                                     color: theme.accent2, label: "Mic deviation")], dBRange: -15...10, smoothing: 0, showLegend: false)
                             .frame(height: 130)
                     }
-                    Button("Load calibration file…") {
-                        if let u = model.openFile(types: [.plainText, .text, UTType(filenameExtension: "cal") ?? .data, UTType(filenameExtension: "frd") ?? .data], message: "A mic calibration file (frequency and dB columns, like the ECM8000 files).") {
-                            model.loadMicCalibration(from: u)
-                        }
-                    }.buttonStyle(SubtleButtonStyle())
-                    if model.micKind == .sm58 { UnverifiedTag(note: "the built-in SM58 curve is a rough reading of Shure's published response, not measured.") }
                 }
-                .frame(width: 380).panel()
             }
+            .panel()
         }
     }
+}
 
-    func submitCal() {
-        guard let v = Double(meterReading) else { return }
-        model.calibrateSPL(typed: v, weighting: meterWeighting)
-        meterReading = ""
-    }
-
-    func stepBadge(_ n: Int) -> some View {
-        Text("\(n)").font(.system(size: 12, weight: .bold)).frame(width: 22, height: 22).background(Circle().fill(theme.accent.opacity(0.25)))
+struct StepHeader: View {
+    @Environment(\.theme) var theme
+    var n: Int
+    var title: String
+    var done: Bool
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle().fill(done ? theme.good.opacity(0.25) : theme.accent.opacity(0.25)).frame(width: 26, height: 26)
+                if done { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(theme.good) }
+                else { Text("\(n)").font(.system(size: 13, weight: .bold)) }
+            }
+            Text(title).font(.system(size: 16, weight: .semibold))
+            Spacer()
+            if done { Pill(text: "Done", color: theme.good) }
+        }
     }
 }
 
@@ -142,7 +166,7 @@ struct Legend: View {
 struct MicSlotCard: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.theme) var theme
-    var mic: MicSlot
+    @Binding var mic: MicSlot
     var body: some View {
         let active = model.tapSession?.slotID == mic.id
         HStack(spacing: 12) {
@@ -150,9 +174,14 @@ struct MicSlotCard: View {
                 Circle().fill(Color(hexString: mic.colorHex).opacity(0.2)).frame(width: 42, height: 42)
                 Image(systemName: "mic.fill").foregroundStyle(Color(hexString: mic.colorHex))
             }
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(mic.name).font(.system(size: 14, weight: .semibold))
-                Text(mic.inputChannel.map { "Input \($0 + 1)" } ?? "Not assigned").font(.system(size: 12)).foregroundStyle(mic.inputChannel == nil ? theme.warn : theme.textDim)
+                Picker("", selection: Binding(get: { mic.inputChannel ?? -1 }, set: { mic.inputChannel = $0 < 0 ? nil : $0; model.configureSPLProbe(); model.saveRigProfiles() })) {
+                    Text("Not assigned").tag(-1)
+                    ForEach(0..<max(model.inputDevice?.inputChannels ?? 0, model.demoMode ? 8 : 0), id: \.self) { i in
+                        Text(model.inputDevice?.inputLabel(i) ?? "In \(i + 1)").tag(i)
+                    }
+                }.labelsHidden().frame(width: 150).controlSize(.small)
                 LevelMeter(level: model.level(input: mic.inputChannel), width: 100, height: 5)
             }
             Spacer()
@@ -211,21 +240,29 @@ struct PreampCardView: View {
     var mic: MicSlot
     var body: some View {
         let card = model.preampCards[mic.id]
-        let locked = card?.locked == true || mic.lockedLevelDBFS != nil
-        let lvl = model.demoMode && model.preampNoiseOutput != nil ? LevelReading(rmsDBFS: -21, peakDBFS: -11) : model.level(input: mic.inputChannel)
+        let locked = mic.lockedLevelDBFS != nil
+        let lvl = model.demoMode && model.pinkChannel != nil ? LevelReading(rmsDBFS: -26, peakDBFS: -12) : model.level(input: mic.inputChannel)
+        let zone = model.meterZones.zone(for: lvl)
         VStack(spacing: 8) {
             TallMeter(level: lvl, zones: model.meterZones).frame(width: 34, height: 150)
             Text(mic.name).font(.system(size: 12, weight: .semibold))
-            if locked {
-                Label(String(format: "%.1f", mic.lockedLevelDBFS ?? card?.lockedRMS ?? 0), systemImage: "lock.fill").font(.system(size: 11)).foregroundStyle(theme.good)
-                Button("Unlock") { model.unlockPreamp(mic) }.buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(theme.textDim)
-            } else if let since = card?.greenSince {
-                Text(String(format: "hold %.0f s", max(0, model.meterZones.holdSeconds - Date().timeIntervalSince(since)))).font(.system(size: 11)).foregroundStyle(theme.good)
+            if let spl = model.micSPL(mic) {
+                Text(String(format: "%.1f dB", spl)).font(.system(size: 13, weight: .bold, design: .monospaced))
+                    .foregroundStyle(model.pinkAt70 != nil && abs(spl - 70) <= 1 ? theme.good : theme.text)
             } else {
-                Text(zoneText(model.meterZones.zone(for: lvl))).font(.system(size: 11)).foregroundStyle(theme.textDim)
+                Text(zoneText(zone)).font(.system(size: 11)).foregroundStyle(zone == .green ? theme.good : theme.textDim)
+            }
+            if locked {
+                Label("Locked", systemImage: "lock.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.good)
+                Button("Unlock") { model.unlockPreamp(mic) }.buttonStyle(.plain).font(.system(size: 10)).foregroundStyle(theme.textDim)
+            } else {
+                Button { model.lockMic(mic) } label: { Label("Lock", systemImage: "lock.open.fill").frame(minWidth: 60) }
+                    .buttonStyle(AccentButtonStyle(color: zone == .green ? theme.good : theme.panelRaised))
+                    .help(zone == .green ? "Lock this mic's level\(model.pinkAt70 != nil ? " and calibrate it to read 70 dB" : "")" : "Not green yet. You can still lock it.")
+                if card?.greenSince != nil { Text("green").font(.system(size: 10)).foregroundStyle(theme.good) }
             }
         }
-        .frame(width: 90)
+        .frame(width: 100)
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 10).fill(locked ? theme.good.opacity(0.08) : theme.panelRaised.opacity(0.5)))
     }

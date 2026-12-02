@@ -24,7 +24,7 @@ public struct PEQLimits: Codable, Equatable, Sendable {
 public struct FitOptions: Codable, Equatable, Sendable {
     public var bandCount: Int = 10
     public var fitFromHz: Double = 30
-    public var fitToHz: Double = 8_000
+    public var fitToHz: Double = 16_000
     /// Most boost a bell may add. Cuts are cheap; boosts cost headroom.
     public var maxBoostDB: Double = 6
     /// Deep, narrow dips deeper than this below the local average are treated as room nulls: never boosted.

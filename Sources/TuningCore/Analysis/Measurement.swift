@@ -178,31 +178,43 @@ public enum SweepAnalyzer {
 
 /// Signal generators for tests.
 public enum SignalGenerator {
-    /// Pink noise using the Paul Kellet filter, normalized to roughly the requested RMS (dBFS).
+    /// Pink noise at the requested RMS (dBFS), from the shared normalized generator.
     public static func pinkNoise(count: Int, rmsDBFS: Double, seed: UInt64 = 0x5EED) -> [Double] {
-        var rng = SplitMix64(seed: seed)
-        var b0 = 0.0, b1 = 0.0, b2 = 0.0, b3 = 0.0, b4 = 0.0, b5 = 0.0, b6 = 0.0
-        var out = [Double](repeating: 0, count: count)
-        for i in 0..<count {
-            let white = rng.nextDouble() * 2 - 1
-            b0 = 0.99886 * b0 + white * 0.0555179
-            b1 = 0.99332 * b1 + white * 0.0750759
-            b2 = 0.96900 * b2 + white * 0.1538520
-            b3 = 0.86650 * b3 + white * 0.3104856
-            b4 = 0.55000 * b4 + white * 0.5329522
-            b5 = -0.7616 * b5 - white * 0.0168980
-            out[i] = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362
-            b6 = white * 0.115926
-        }
-        let rms = (out.reduce(0) { $0 + $1 * $1 } / Double(max(count, 1))).squareRoot()
-        let target = rmsDBFS.dBToLinear
-        let k = rms > 0 ? target / rms : 0
-        return out.map { ($0 * k).clamped(-1, 1) }
+        var g = PinkNoiseGenerator(seed: seed)
+        let k = rmsDBFS.dBToLinear
+        return (0..<count).map { _ in (g.next() * k).clamped(-1, 1) }
     }
 
     public static func sine(frequency: Double, count: Int, sampleRate: Double, peakDBFS: Double) -> [Double] {
         let a = peakDBFS.dBToLinear
         return (0..<count).map { a * sin(2 * Double.pi * frequency * Double($0) / sampleRate) }
+    }
+}
+
+/// Pink noise (Paul Kellet's refined filter) normalized to unit RMS.
+/// The raw filter's RMS is about 1.745 for uniform white noise in [-1, 1]; we divide that out so a requested level
+/// is the real RMS level. Pink noise peaks run about 14 dB above its RMS, so peak headroom is needed on top.
+public struct PinkNoiseGenerator: Sendable {
+    /// Measured RMS of the raw Kellet filter output (see CoreChecks `pinkNoiseLevelIsWhatWasAskedFor`).
+    public static let rawRMS = 1.7446
+    /// Typical peak-to-RMS ratio of this pink noise, in dB.
+    public static let crestFactorDB = 14.0
+    private var b = [Double](repeating: 0, count: 7)
+    private var rng: SplitMix64
+    public init(seed: UInt64 = 7) { rng = SplitMix64(seed: seed) }
+
+    @inline(__always)
+    public mutating func next() -> Double {
+        let w = rng.nextDouble() * 2 - 1
+        b[0] = 0.99886 * b[0] + w * 0.0555179
+        b[1] = 0.99332 * b[1] + w * 0.0750759
+        b[2] = 0.96900 * b[2] + w * 0.1538520
+        b[3] = 0.86650 * b[3] + w * 0.3104856
+        b[4] = 0.55000 * b[4] + w * 0.5329522
+        b[5] = -0.7616 * b[5] - w * 0.0168980
+        let p = b[0] + b[1] + b[2] + b[3] + b[4] + b[5] + b[6] + w * 0.5362
+        b[6] = w * 0.115926
+        return p / Self.rawRMS
     }
 }
 
@@ -244,11 +256,12 @@ public struct LevelReading: Equatable, Sendable {
 
 /// Meter zones for the preamp-level step (handout §5 proposals, all adjustable).
 public struct MeterZones: Codable, Equatable, Sendable {
-    public var greenLowRMS: Double = -24
-    public var greenHighRMS: Double = -18
+    // Pink noise peaks run ~14 dB above its RMS, so green sits low enough that its peaks stay clear of clipping.
+    public var greenLowRMS: Double = -32
+    public var greenHighRMS: Double = -22
     public var greenMaxPeak: Double = -6
-    public var redPeak: Double = -3
-    public var tooLowRMS: Double = -40
+    public var redPeak: Double = -2
+    public var tooLowRMS: Double = -48
     public var holdSeconds: Double = 2
     public init() {}
 

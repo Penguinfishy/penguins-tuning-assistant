@@ -124,9 +124,12 @@ struct RunView: View {
                         } else if busy {
                             Button("Stop run") { model.cancelRun() }.buttonStyle(AccentButtonStyle(color: theme.bad, large: true))
                         } else {
-                            Button("Start full run") { model.withSafetyWarning { model.startFullRun() } }
-                                .buttonStyle(AccentButtonStyle(large: true))
-                                .disabled(!model.preflight.allSatisfy(\.ok))
+                            GatedButton(title: "Start full run",
+                                        blockedReason: model.preflight.first { !$0.ok && $0.id != "audio" && $0.id != "folder" }.map { "not done: \($0.label.lowercased())" },
+                                        style: AccentButtonStyle(large: true)) {
+                                model.withSafetyWarning { model.startFullRun() }
+                            }
+                            .disabled(!model.canMeasure || model.saveFolder == nil)
                         }
                     }
                     Text("After you press Start, a 15 second countdown with beeps runs so you can leave. It's cancelable. The Mac is kept awake during the run, and every step is written to disk as it happens.")

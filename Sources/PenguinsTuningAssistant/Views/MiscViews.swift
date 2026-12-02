@@ -289,6 +289,9 @@ struct SettingsView: View {
                     Toggle("Technical terms instead of plain words", isOn: $model.technicalTerms)
                     Toggle("Show the ear-protection warning before loud tests", isOn: $model.showSafetyWarning)
                     Toggle("Demo room (simulated measurements, no gear)", isOn: $model.demoMode)
+                    Toggle("Test bench: double-click a blocked button to override it", isOn: $model.testBench)
+                    Text("Skips setup steps only (logged). Safety limits (80 dB, the output limiter) can't be overridden.")
+                        .font(.system(size: 11)).foregroundStyle(theme.textFaint)
                     Button("Show the welcome checklist again") { model.hasCompletedWizard = false }.buttonStyle(SubtleButtonStyle())
                 }
                 .frame(maxWidth: .infinity).panel()

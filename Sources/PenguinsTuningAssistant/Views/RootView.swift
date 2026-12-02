@@ -172,6 +172,13 @@ struct TopBar: View {
                 SPLMeterView().fixedSize()
                 Spacer(minLength: 8)
                 RunStatusChip()
+                if isRunActive {
+                    Button { model.toggleNoisePause() } label: {
+                        Label(model.noisePaused ? "Resume" : "Noise pause", systemImage: model.noisePaused ? "play.fill" : "airplane")
+                    }
+                    .buttonStyle(AccentButtonStyle(color: model.noisePaused ? theme.good : theme.warn))
+                    .help("Plane or loud noise outside? Pause: the current sweep is thrown away and rerun after Resume.")
+                }
                 Button {
                     model.stopAllOutput(); model.cancelRun()
                 } label: {
@@ -205,6 +212,12 @@ struct TopBar: View {
             }
         }
         .background(theme.background)
+    }
+}
+
+extension TopBar {
+    var isRunActive: Bool {
+        switch model.runPhase { case .running, .checkRun: return true; default: return false }
     }
 }
 

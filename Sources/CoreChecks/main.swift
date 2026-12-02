@@ -55,6 +55,16 @@ struct WeightingTests {
 }
 
 struct FilterTests {
+    func pinkNoiseLevelIsWhatWasAskedFor() {
+        // The bug that made "quiet" pink noise blast: the level must be the real RMS level.
+        for target in [-60.0, -40, -20] {
+            let x = SignalGenerator.pinkNoise(count: 480_000, rmsDBFS: target)
+            let r = LevelReading.measure(Array(x.dropFirst(48_000)))
+            expect(abs(r.rmsDBFS - target) < 0.5, "asked \(target) dBFS, got \(r.rmsDBFS)")
+            expect(r.peakDBFS - r.rmsDBFS < PinkNoiseGenerator.crestFactorDB + 3, "crest \(r.peakDBFS - r.rmsDBFS)")
+        }
+    }
+
     func bandwidthConversionMatchesHisNexiaTables() {
         // From his Oct 31 instruction files: 0.262 oct ↔ Q 5.499, 1.500 oct ↔ Q 0.920, 0.478 oct ↔ Q 3.004
         expect(abs(BandwidthMath.q(fromOctaves: 0.262) - 5.499) < 0.01)
@@ -133,9 +143,11 @@ struct MeasurementTests {
 
     func meterZones() {
         let z = MeterZones()
-        expect(z.zone(for: LevelReading(rmsDBFS: -20, peakDBFS: -10)) == .green)
-        expect(z.zone(for: LevelReading(rmsDBFS: -20, peakDBFS: -2)) == .red)
-        expect(z.zone(for: LevelReading(rmsDBFS: -50, peakDBFS: -40)) == .tooLow)
+        // Pink noise at -26 dBFS RMS peaks around -12: that must be green, well clear of red.
+        expect(z.zone(for: LevelReading(rmsDBFS: -26, peakDBFS: -12)) == .green)
+        expect(z.zone(for: LevelReading(rmsDBFS: -22 + 0.5, peakDBFS: -1.5)) == .red)
+        expect(z.zone(for: LevelReading(rmsDBFS: -55, peakDBFS: -42)) == .tooLow)
+        expect(z.redPeak - z.greenHighRMS >= PinkNoiseGenerator.crestFactorDB + 4, "green zone too close to clipping for pink noise")
     }
 }
 
@@ -181,19 +193,41 @@ struct SetupLogicTests {
         expect(TapAssign.decide(peaks: [0: -10, 1: -30, 2: -40]) == .assigned(channel: 0))
         expect(TapAssign.decide(peaks: [0: -10, 1: -15]) == .tooClose(channels: [0, 1]))
         expect(TapAssign.decide(peaks: [0: -80, 1: -90]) == .nothingHeard)
+        // Rise above each channel's own floor: a quiet-gain mic tapped 3 times beats a hot-gain mic that's just louder.
+        var quiet = [Double](repeating: -70, count: 100); quiet[10] = -40; quiet[25] = -38; quiet[40] = -41
+        let hot = [Double](repeating: -35, count: 100).enumerated().map { $0.offset % 7 == 0 ? -31 : $0.element }
+        expect(TapAssign.decide(series: [0: hot, 1: quiet]) == .assigned(channel: 1))
+        expect(TapAssign.decide(series: [0: hot, 1: hot]) == .nothingHeard)
     }
 
     func splWalkNeverPredictsAbove85() {
         var plan = SPLWalkPlan(speakers: ["L"])
-        expect(plan.targets.allSatisfy { $0 <= 85 })
+        expect(plan.targets.allSatisfy { $0 <= SafetyLimits.hardCeilingSPL }, "targets above the ceiling")
+        expect(SafetyLimits.hardCeilingSPL == 80, "80 dB is the hard ceiling")
+        expect(plan.targets.first == 60, "the walk starts at 60 dB")
+        expect(plan.kind(of: plan.readings[0]) == .manualQuiet)
+        expect(plan.kind(of: plan.readings[1]) == .confirm)
+        expect(plan.kind(of: plan.readings[2]) == .rampAndConfirm)
+        expect(plan.kind(of: plan.readings[3]) == .auto)
+        expect(plan.kind(of: plan.readings.last!) == .autoTopCheck)
+        // Increments shrink as it gets louder
+        let above = plan.targets.filter { $0 >= 70 }
+        let steps = zip(above.dropFirst(), above).map { $0 - $1 }
+        expect(zip(steps.dropFirst(), steps).allSatisfy { $0 <= $1 }, "steps should get smaller: \(steps)")
         plan.readings[0].outputDBFS = -40
-        plan.readings[0].typed = 70
-        let next = plan.predictedOutput(for: "L", target: 75)!
+        plan.readings[0].typed = 60
+        let next = plan.predictedOutput(for: "L", target: 65)!
         expect(abs(next - -35) < 0.01)
-        expect(plan.targets.first == SPLWalkPlan.probeTarget)
-        plan.ceilings["L"] = 80
+        plan.ceilings["L"] = 75
+        expect(!plan.isAllowed(speaker: "L", target: 77.5))
         expect(!plan.isAllowed(speaker: "L", target: 85))
-        expect(!plan.isAllowed(speaker: "L", target: 90))
+        // Mic compensation from the two ends: mic reads 1 dB high at 60, 3 dB low at 80
+        plan.readings[0].micReadingSPL = 61
+        plan.readings[7].outputDBFS = -20; plan.readings[7].typed = 80; plan.readings[7].micReadingSPL = 77
+        expect(abs(plan.micCompensation(atSPL: 60) - -1) < 0.01)
+        expect(abs(plan.micCompensation(atSPL: 70) - 1) < 0.01)
+        plan.readings[4].micReadingSPL = 74 // no meter: mic + compensation
+        expect(abs((plan.value(of: plan.readings[4]) ?? 0) - 75.8) < 0.05, "\(plan.value(of: plan.readings[4]) ?? -1)")
     }
 
     func testPairsIncludeAcrossAndSubs() {
@@ -382,6 +416,7 @@ if CommandLine.arguments.contains("--debug") { debugScore(); exit(0) }
 runAll([
     ("WeightingTests.aAndCMatchHandoutTable", { WeightingTests().aAndCMatchHandoutTable() }),
     ("WeightingTests.pinkNoiseAToCOffsetIsPositiveAndPlausible", { WeightingTests().pinkNoiseAToCOffsetIsPositiveAndPlausible() }),
+    ("FilterTests.pinkNoiseLevelIsWhatWasAskedFor", { FilterTests().pinkNoiseLevelIsWhatWasAskedFor() }),
     ("FilterTests.bandwidthConversionMatchesHisNexiaTables", { FilterTests().bandwidthConversionMatchesHisNexiaTables() }),
     ("FilterTests.peakingFilterHitsItsGainAtCenter", { FilterTests().peakingFilterHitsItsGainAtCenter() }),
     ("FilterTests.linkwitzRileySumsFlat", { FilterTests().linkwitzRileySumsFlat() }),

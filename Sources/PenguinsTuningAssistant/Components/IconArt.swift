@@ -160,10 +160,16 @@ enum IconArt {
 
 struct AppIconView: View {
     var size: CGFloat
+    /// The bundled app icon artwork (Resources/AppIcon.iconset → AppIcon.icns).
+    static let bundled: NSImage? = Bundle.main.image(forResource: "AppIcon")
     var body: some View {
-        Canvas { ctx, sz in
-            ctx.withCGContext { cg in IconArt.draw(cg, size: min(sz.width, sz.height)) }
+        if let img = Self.bundled {
+            Image(nsImage: img).resizable().interpolation(.high).frame(width: size, height: size)
+        } else {
+            Canvas { ctx, sz in
+                ctx.withCGContext { cg in IconArt.draw(cg, size: min(sz.width, sz.height)) }
+            }
+            .frame(width: size, height: size)
         }
-        .frame(width: size, height: size)
     }
 }

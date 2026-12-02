@@ -97,18 +97,18 @@ extension AppModel {
             }
             liveSPLdBFS = -52 + Double.random(in: -1...1)
         } else {
-            inputLevels = audio.takeInputLevels()
+            rawInputLevels = audio.takeInputLevels()
+            inputLevels = inBallistics.update(rawInputLevels, dt: 1.0 / 20)
             let o = audio.takeOutputLevels()
-            outputLevels = o.levels
+            outputLevels = outBallistics.update(o.levels, dt: 1.0 / 20)
             if o.limiterHits > 0, case .running = runPhase {
                 safetyStop("The output limiter was reached. The app never goes above its ceiling on its own.")
             }
             if let ms = audio.takeSPLMeanSquare() {
-                let db = ms.meanSquare.powerToDB
-                // Exponential time weighting (Slow 1 s, Fast 125 ms)
+                // Exponential time weighting in the ENERGY domain, like a real SPL meter (Slow 1 s, Fast 125 ms).
                 let alpha = 1 - exp(-ms.seconds / splTimeConstant.seconds)
-                splSmoothed = splSmoothed == 0 ? db : splSmoothed + alpha * (db - splSmoothed)
-                liveSPLdBFS = splSmoothed
+                splSmoothed = splSmoothed == 0 ? ms.meanSquare : splSmoothed + alpha * (ms.meanSquare - splSmoothed)
+                liveSPLdBFS = splSmoothed.powerToDB
             }
         }
         liveSPL = splOffsetDB.map { liveSPLdBFS + $0 + micCalibration.correctionDB(at: 1000) }

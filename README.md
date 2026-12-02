@@ -1,4 +1,4 @@
-<p align="center"><img src="Resources/AppIcon.svg" width="160" alt="Penguins Tuning Assistant icon"></p>
+<p align="center"><img src="Resources/AppIcon.iconset/icon_256x256.png" width="160" alt="Penguins Tuning Assistant icon"></p>
 
 # Penguins Tuning Assistant
 
@@ -81,7 +81,7 @@ Sources/AudioIO         thin Core Audio layer: devices, meters, limiter, play/re
 Sources/PenguinsTuningAssistant   SwiftUI app (theme layer in App/Theme.swift)
 Sources/CoreChecks      `swift run CoreChecks`
 Scripts/build-app.sh    builds the .app / .pkg / .zip
-Resources/AppIcon.svg   hand-made master icon (same geometry as Components/IconArt.swift)
+Resources/AppIcon.iconset   app icon artwork (all sizes, 16–1024 px)
 ```
 The analysis core uses only Foundation, so a Windows version can follow.
 
