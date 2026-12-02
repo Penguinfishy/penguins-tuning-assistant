@@ -26,8 +26,18 @@ public struct SPLWalkPlan: Codable, Equatable, Sendable {
     public var targets: [Double]
     public var readings: [SPLReading]
     public var meterDescription: String
-    /// Per-speaker ceiling from the user's ear (distortion box). Never stepped above.
+    /// Per-speaker hard ceiling (found by the distortion search, or by ear). Never stepped above.
     public var ceilings: [String: Double]
+    /// One level every speaker is set to so they all sound the same. Set by the mains' clean ceilings
+    /// (capped at 70, never below 60). nil until the distortion search has run.
+    public var matchedLevelSPL: Double?
+
+    /// Mains (L, R, front sub) set the matched level: their lowest clean ceiling minus headroom.
+    public static func matchedLevel(ceilings: [String: Double], primary: [String], headroomDB: Double = 3) -> Double {
+        let mains = primary.compactMap { ceilings[$0] }
+        guard let weakest = mains.min() else { return SafetyLimits.baseSPL }
+        return (weakest - headroomDB).clamped(60, SafetyLimits.baseSPL)
+    }
 
     /// Default: a quiet probe step first (fixed low output, to learn the speaker), then the 70 dB base, then up to the ceiling.
     /// The 60 → 85 dB level-dependence test lives elsewhere.
@@ -111,7 +121,7 @@ public struct SPLWalkPlan: Codable, Equatable, Sendable {
         // Anchor on the last reading to avoid extrapolating the intercept
         guard let last = readings(for: speaker).last(where: { value(of: $0) != nil }), let c = value(of: last) else { return nil }
         let out = last.outputDBFS + (target - c) / slope
-        return min(out, SafetyLimits.absoluteOutputCeilingDBFS)
+        return min(out, SafetyLimits.boostedPeakLimitDBFS)
     }
 
     /// True if this step is allowed: under 85 dB, under the user's ear ceiling, and no earlier step came in hot.

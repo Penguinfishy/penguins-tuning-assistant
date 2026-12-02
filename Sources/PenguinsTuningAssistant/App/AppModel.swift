@@ -174,6 +174,16 @@ final class AppModel: ObservableObject {
     @Published var quickHeardDistortion = false
     var quickLastUserNudge = Date.distantPast
     var quickUserAdjustedStep = false
+    @Published var quickAutoConfirmAt: Date?
+    @Published var distortionRows: [String: [DistortionRow]] = [:]
+    @Published var cleanCeilings: [String: Double] = [:]
+    @Published var quickCeilingReason = ""
+    @Published var pendingBoost: (String, Double)?
+    @Published var outOfPower: Set<String> = []
+    @Published var compensation: [CompensationResult] = []
+    @Published var compensationRunning = false
+    @Published var compensationStatus = ""
+    @Published var pendingCompensation: [CompensationResult]?
     // Amp check
     @Published var ampSurvey: [AmpSurveyResult] = []
     @Published var ampPhase: AmpPhase = .idle

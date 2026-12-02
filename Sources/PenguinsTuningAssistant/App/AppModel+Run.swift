@@ -13,15 +13,27 @@ extension AppModel {
 
     /// Measures one speaker (or several at once for pair tests) with the given virtual-DSP settings in the path.
     func measure(_ speakers: [Speaker], settings: [String: SpeakerSettings], pass: Int, tag: String,
-                 targetSPL: Double = SafetyLimits.baseSPL, levelOverrideDBFS: Double? = nil) async throws -> SpeakerMeasurement {
+                 targetSPL: Double? = nil, levelOverrideDBFS: Double? = nil, sweepSeconds: Double? = nil) async throws -> SpeakerMeasurement {
         let name = speakers.map(\.name).joined(separator: "+")
+        // Default level: the matched system level (so every speaker is measured at the same, achievable level).
+        let targetSPL = targetSPL ?? (session.splWalk?.matchedLevelSPL ?? SafetyLimits.baseSPL)
+        let sweepLen = sweepSeconds ?? runSettings.sweepSeconds
         if demoMode {
             try await Task.sleep(nanoseconds: 120_000_000)
             try await waitWhileNoisePaused()
             if cancelRequested { throw SafetyStop(reason: "Stopped by you.") }
             if speakers.count == 1 {
-                return virtualRoom.measure(speakers[0], mics: rig.mics.filter { $0.inputChannel != nil }.isEmpty ? MicSlot.defaults : rig.mics.filter { $0.inputChannel != nil },
-                                           settings: settings[speakers[0].name], pass: pass)
+                var m = virtualRoom.measure(speakers[0], mics: rig.mics.filter { $0.inputChannel != nil }.isEmpty ? MicSlot.defaults : rig.mics.filter { $0.inputChannel != nil },
+                                            settings: settings[speakers[0].name], pass: pass)
+                if tag.hasPrefix("distortion") {
+                    // Simulated limits: mains clean to ~80, surrounds ~77, heights ~75. Distortion and compression grow above.
+                    let sp = speakers[0]
+                    let knee = sp.isPrimary ? 79.0 : (sp.role == .height ? 74.5 : 76.5)
+                    let over = max(0, targetSPL - knee)
+                    m.thdPercent = 0.5 * pow(10, (targetSPL - knee) / 4) + (over > 0 ? over * 2 : 0)
+                    m.response = m.response.offset(by: (targetSPL - 70) - over * 0.8)
+                }
+                return m
             }
             // Pair: complex sum of the simulated speakers
             let parts = speakers.map { virtualRoom.measure($0, mics: MicSlot.defaults, settings: settings[$0.name], pass: pass) }
@@ -34,13 +46,15 @@ extension AppModel {
         let micSlots = rig.mics.filter { $0.inputChannel != nil }
         guard !micSlots.isEmpty else { throw SafetyStop(reason: "No mic is assigned. Use Mic Setup first.") }
         var outputs: [Int: [Double]] = [:]
-        let sweep = LogSweep(sampleRate: sampleRate, startHz: 10, durationSeconds: runSettings.sweepSeconds,
+        let sweep = LogSweep(sampleRate: sampleRate, startHz: 10, durationSeconds: sweepLen,
                              levelDBFS: 0, tailSeconds: runSettings.tailSeconds)
         for sp in speakers {
             guard let ch = rig.speakerOutputs[sp.name] else { throw SafetyStop(reason: "\(sp.displayName) has no output assigned.") }
             // Sweep peak = pink RMS for the target + 3 dB (a sine's peak is 3 dB above its RMS), capped by the ceiling.
-            let level = min(levelOverrideDBFS ?? (outputFor(speaker: sp.name, spl: targetSPL) + 3), outputCeilingDBFS)
-            var s = LogSweep(sampleRate: sampleRate, startHz: 10, durationSeconds: runSettings.sweepSeconds, levelDBFS: level, tailSeconds: runSettings.tailSeconds).samples()
+            // The boost check tests above the normal limit on purpose (never past -0.5 dBFS peak).
+            let cap = tag.hasPrefix("distortion-comp") ? SafetyLimits.boostedPeakLimitDBFS : outputCeilingDBFS + boostDB(sp.name)
+            let level = min(levelOverrideDBFS ?? (outputFor(speaker: sp.name, spl: targetSPL) + 3), cap)
+            var s = LogSweep(sampleRate: sampleRate, startHz: 10, durationSeconds: sweepLen, levelDBFS: level, tailSeconds: runSettings.tailSeconds).samples()
             if let st = settings[sp.name] {
                 var proc = SpeakerProcessor(settings: st, sampleRate: sampleRate)
                 s = s.map { proc.process($0) }
@@ -52,6 +66,9 @@ extension AppModel {
         while true {
             attempt += 1
             try await waitWhileNoisePaused()
+            let compCheck = tag.hasPrefix("distortion-comp")
+            if !compCheck { applyBoost(for: speakers.map(\.name)) }   // the boost check opened the limits itself
+            defer { if !compCheck { applyBoost(for: []) } }
             let res: (recordings: [[Double]], blockPeaks: [[Float]])
             do {
                 res = try await audio.playAndRecord(outputs: outputs, inputs: inputs, tailSeconds: runSettings.tailSeconds,
@@ -72,8 +89,9 @@ extension AppModel {
                 }
             }
             // Analyze each mic (the reference sweep is the unprocessed one)
-            let refSweep = LogSweep(sampleRate: sampleRate, startHz: 10, durationSeconds: runSettings.sweepSeconds,
-                                    levelDBFS: min(levelOverrideDBFS ?? (outputFor(speaker: speakers[0].name, spl: targetSPL) + 3), outputCeilingDBFS),
+            let refSweep = LogSweep(sampleRate: sampleRate, startHz: 10, durationSeconds: sweepLen,
+                                    levelDBFS: min(levelOverrideDBFS ?? (outputFor(speaker: speakers[0].name, spl: targetSPL) + 3),
+                                                  tag.hasPrefix("distortion-comp") ? SafetyLimits.boostedPeakLimitDBFS : outputCeilingDBFS + boostDB(speakers[0].name)),
                                     tailSeconds: runSettings.tailSeconds)
             var perMic: [String: FrequencyResponse] = [:]
             var results: [MeasurementResult] = []

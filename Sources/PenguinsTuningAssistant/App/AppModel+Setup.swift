@@ -94,11 +94,62 @@ extension AppModel {
 
     static var pinkAbsoluteMax: Double { SafetyLimits.absoluteOutputCeilingDBFS - PinkNoiseGenerator.crestFactorDB }
 
+    // MARK: Conscious boost (more signal into a weak amp)
+
+    func boostDB(_ speaker: String) -> Double { rig.outputBoostDB?[speaker] ?? 0 }
+    func speakerOn(channel: Int) -> String? { rig.speakerOutputs.first { $0.value == channel }?.key }
+
+    /// Highest pink level for a speaker: the normal limit plus any boost the user chose.
+    func pinkMax(for speaker: String?) -> Double {
+        let b = speaker.map(boostDB) ?? 0
+        let peak = min(SafetyLimits.absoluteOutputCeilingDBFS + b, SafetyLimits.boostedPeakLimitDBFS)
+        return min(peak, outputCeilingDBFS + b) - PinkNoiseGenerator.crestFactorDB
+    }
+
+    /// Lifts the output limits while a boosted speaker plays (or puts them back).
+    func applyBoost(for speakers: [String]) {
+        let b = speakers.map(boostDB).max() ?? 0
+        audio.setBoostedPeak(b > 0 ? SafetyLimits.absoluteOutputCeilingDBFS + b : nil)
+        audio.setCeiling(dBFS: outputCeilingDBFS + b)
+    }
+
+    /// Asks before boosting: the user decides.
+    func requestBoost(_ speaker: String, neededDB: Double) {
+        let current = boostDB(speaker)
+        let want = min(SafetyLimits.maxConsciousBoostDB, (current + max(neededDB, 1) + 1).rounded(.up))
+        pendingBoost = (speaker, want)
+    }
+
+    func confirmBoost() {
+        guard let (sp, db) = pendingBoost else { return }
+        pendingBoost = nil
+        var map = rig.outputBoostDB ?? [:]
+        map[sp] = db
+        rig.outputBoostDB = map
+        saveRigProfiles()
+        addLog(.change, String(format: "Conscious decision: %@ may play up to %.0f dB hotter into its amp", sp, db), stepKey: "boost:\(sp)")
+        banner(.warning, String(format: "%@ boosted +%.0f dB", sp, db), "Your call. Watch for distortion; its distortion ceiling still protects it.")
+        // Pick up where it stopped.
+        if let i = quickSpeakers.firstIndex(where: { $0.name == sp }), quickPhase != .idle {
+            quickIndex = i
+            startQuickSpeaker()
+        }
+    }
+
+    func removeBoost(_ speaker: String) {
+        rig.outputBoostDB?[speaker] = nil
+        saveRigProfiles()
+        addLog(.change, "Boost removed for \(speaker)")
+    }
+
     /// Starts pink noise quietly on one output. The user raises it toward `targetSPL` with nudgePink.
     func startPink(channel: Int, startDBFS: Double, targetSPL: Double, maxDBFS: Double? = nil) {
         pinkChannel = channel
         pinkTargetSPL = targetSPL
-        pinkMaxDBFS = min(maxDBFS ?? Self.pinkAbsoluteMax, Self.pinkAbsoluteMax, outputCeilingDBFS - PinkNoiseGenerator.crestFactorDB)
+        let sp = speakerOn(channel: channel)
+        applyBoost(for: sp.map { [$0] } ?? [])
+        let limit = pinkMax(for: sp)
+        pinkMaxDBFS = min(maxDBFS ?? limit, limit)
         pinkLevelDBFS = min(startDBFS, pinkMaxDBFS)
         if !demoMode { audio.playPink(channel: channel, levelDBFS: pinkLevelDBFS) }
         addLog(.info, String(format: "Pink noise on output %d at %.0f dBFS (quiet start, aim for %.0f dB at the seat)", channel + 1, pinkLevelDBFS, targetSPL))
@@ -118,6 +169,7 @@ extension AppModel {
     func stopPink() {
         audio.setProgram(.silence)
         pinkChannel = nil
+        applyBoost(for: [])
     }
 
     /// What the seat should read at the current fader level (demo: simulated; real: from the mic if calibrated).
@@ -470,7 +522,8 @@ extension AppModel {
 
     /// Output dBFS (pink RMS) that should give `spl` dB(C) at the seat for a speaker, from the walk.
     func outputFor(speaker: String, spl: Double) -> Double {
-        if let w = session.splWalk, let o = w.predictedOutput(for: speaker, target: min(spl, SafetyLimits.hardCeilingSPL)) { return min(o, outputCeilingDBFS) }
+        let cap = min(spl, SafetyLimits.hardCeilingSPL, session.splWalk?.ceilings[speaker] ?? .infinity)
+        if let w = session.splWalk, let o = w.predictedOutput(for: speaker, target: cap) { return min(o, outputCeilingDBFS + boostDB(speaker)) }
         return min(-40, outputCeilingDBFS)
     }
 

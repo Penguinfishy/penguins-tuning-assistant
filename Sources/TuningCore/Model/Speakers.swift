@@ -158,6 +158,8 @@ public struct RigProfile: Codable, Equatable, Identifiable, Sendable {
     public var mics: [MicSlot]
     /// Input channel for the outdoor noise sentinel (DJI receiver), if any.
     public var sentinelInput: Int?
+    /// Extra digital headroom per speaker, chosen consciously by the user to push a weak amp/speaker harder (dB).
+    public var outputBoostDB: [String: Double]?
     public var sampleRate: Double
     public var layout: SpeakerLayout
     public var mode: WorkingMode

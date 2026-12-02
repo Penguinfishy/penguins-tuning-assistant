@@ -242,8 +242,15 @@ public final class AudioRig: @unchecked Sendable {
     /// Output ceiling in dBFS that the app never exceeds on its own (hard limiter). Clamped to the absolute ceiling.
     public func setCeiling(dBFS: Double) {
         os_unfair_lock_lock(&state.lock)
-        state.ceilingLinear = Float(min(dBFS, SafetyLimits.absoluteOutputCeilingDBFS).dBToLinear)
+        state.ceilingLinear = Float(min(dBFS, absolutePeakDBFS).dBToLinear)
         os_unfair_lock_unlock(&state.lock)
+    }
+
+    /// The absolute peak limit. Normally the safety ceiling; raised only while a speaker the user consciously
+    /// boosted is playing (never above -0.5 dBFS).
+    public private(set) var absolutePeakDBFS = SafetyLimits.absoluteOutputCeilingDBFS
+    public func setBoostedPeak(_ dBFS: Double?) {
+        absolutePeakDBFS = min(dBFS ?? SafetyLimits.absoluteOutputCeilingDBFS, SafetyLimits.boostedPeakLimitDBFS)
     }
 
     public func setProgram(_ p: OutputProgram, immediate: Bool = false) {
@@ -281,13 +288,13 @@ public final class AudioRig: @unchecked Sendable {
     public func playTestTone(channel: Int) { setProgram(.tone(channel: channel, frequency: 1000, levelDBFS: SafetyLimits.testToneDBFS)) }
     /// Pink noise at an RMS level. Capped so its peaks (≈14 dB above RMS) stay under the absolute ceiling.
     public func playPink(channel: Int, levelDBFS: Double) {
-        let cap = SafetyLimits.absoluteOutputCeilingDBFS - PinkNoiseGenerator.crestFactorDB
+        let cap = absolutePeakDBFS - PinkNoiseGenerator.crestFactorDB
         setProgram(.pink(channel: channel, levelDBFS: min(levelDBFS, cap)))
     }
 
     /// Changes the level of the pink noise already playing, smoothly (no restart, no jump).
     public func setPinkLevel(_ levelDBFS: Double) {
-        let cap = SafetyLimits.absoluteOutputCeilingDBFS - PinkNoiseGenerator.crestFactorDB
+        let cap = absolutePeakDBFS - PinkNoiseGenerator.crestFactorDB
         os_unfair_lock_lock(&state.lock)
         if case .pink(let ch, _) = state.program {
             let lv = min(levelDBFS, cap)

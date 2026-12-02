@@ -228,6 +228,10 @@ struct SetupLogicTests {
         expect(abs(plan.micCompensation(atSPL: 70) - 1) < 0.01)
         plan.readings[4].micReadingSPL = 74 // no meter: mic + compensation
         expect(abs((plan.value(of: plan.readings[4]) ?? 0) - 75.8) < 0.05, "\(plan.value(of: plan.readings[4]) ?? -1)")
+        // Matched level: mains set it (lowest clean ceiling minus 3 dB), capped at 70, floored at 60.
+        expect(SPLWalkPlan.matchedLevel(ceilings: ["L": 80, "R": 76, "LFE": 79, "Ls": 66], primary: ["L", "R", "LFE"]) == 70)
+        expect(SPLWalkPlan.matchedLevel(ceilings: ["L": 72, "R": 76, "LFE": 79], primary: ["L", "R", "LFE"]) == 69)
+        expect(SPLWalkPlan.matchedLevel(ceilings: ["L": 58], primary: ["L"]) == 60)
     }
 
     func testPairsIncludeAcrossAndSubs() {

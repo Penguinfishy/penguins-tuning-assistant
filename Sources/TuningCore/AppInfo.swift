@@ -24,6 +24,9 @@ public enum SafetyLimits {
     public static let firstStepDBFS: Double = -60
     /// Starting pink level for the mic-preamp step.
     public static let preampStartDBFS: Double = -50
+    /// Most extra digital level a user may consciously allow for one speaker, and the peak it may never pass.
+    public static let maxConsciousBoostDB: Double = 20
+    public static let boostedPeakLimitDBFS: Double = -0.5
     /// Never step more than this above the level predicted from earlier readings.
     public static let maxAbovePredictionDB: Double = 3
     /// Measurement sample rates. 48 k minimum, 96 k preferred.

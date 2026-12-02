@@ -38,6 +38,12 @@ struct RootView: View {
         .sheet(isPresented: Binding(get: { model.interruptedRun != nil }, set: { _ in })) {
             RecoverySheet()
         }
+        .alert("Boost the signal into this amp?", isPresented: Binding(get: { model.pendingBoost != nil }, set: { if !$0 { model.pendingBoost = nil } })) {
+            Button("Cancel", role: .cancel) { model.pendingBoost = nil }
+            Button(String(format: "Boost %@ +%.0f dB", model.pendingBoost?.0 ?? "", model.pendingBoost?.1 ?? 0)) { model.confirmBoost() }
+        } message: {
+            Text(String(format: "%@ will be allowed to play up to %.0f dB hotter into its amp than the normal limit. That can make the amp's input clip or the speaker distort sooner. The app still never passes 80 dB and the speaker's own distortion ceiling still applies. This is your call; it's saved with your rig and you can undo it.", model.pendingBoost?.0 ?? "", model.pendingBoost?.1 ?? 0))
+        }
         .alert("Install finished", isPresented: Binding(get: { model.pendingSourceCleanup != nil }, set: { _ in })) {
             Button("Move source to Trash") {
                 if let (f, o) = model.pendingSourceCleanup {

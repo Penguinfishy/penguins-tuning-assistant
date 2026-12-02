@@ -1,8 +1,22 @@
 import SwiftUI
 import TuningCore
 
-/// Survey card on the SPL page: one pass over every speaker, one list of amp changes.
+/// Amp check, two pages: 1 physical amps, 2 software boost (compensation).
 struct AmpCheckCard: View {
+    @State private var page = 0
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("", selection: $page) {
+                Text("1 · Physical amps").tag(0)
+                Text("2 · Software boost").tag(1)
+            }.pickerStyle(.segmented).labelsHidden().frame(width: 340)
+            if page == 0 { PhysicalAmpCard() } else { CompensationCard() }
+        }
+    }
+}
+
+/// Page 1: one pass over every speaker, one list of amp knob changes.
+struct PhysicalAmpCard: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.theme) var theme
 
@@ -41,8 +55,16 @@ struct AmpCheckCard: View {
                             }
                         }
                         .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(theme.panelRaised.opacity(0.6)))
+                        .background(RoundedRectangle(cornerRadius: 8).fill(r.muchQuieter ? theme.warn.opacity(0.15) : theme.panelRaised.opacity(0.6)))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(r.muchQuieter ? theme.warn : .clear))
                         .help(r.note)
+                    }
+                }
+                ForEach(model.ampSurvey.filter(\.muchQuieter)) { r in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("\(r.speaker): \(r.note)", systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12)).foregroundStyle(theme.warn).fixedSize(horizontal: false, vertical: true)
+                        if r.changeDB > 0 { BoostButton(speaker: r.speaker, neededDB: r.changeDB) }
                     }
                 }
                 if model.ampPhase == .surveyDone || model.ampPhase == .done {
@@ -143,6 +165,78 @@ struct BigLevelBar: View {
                         .animation(.easeOut(duration: 0.15), value: v)
                 }
             }
+        }
+    }
+}
+
+
+/// Page 2: how much software/DSP output can help each amp above line level without clipping.
+struct CompensationCard: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.theme) var theme
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                CardTitle(text: "Software boost check (after the amps are set)", icon: "bolt.badge.automatic")
+                Spacer()
+                if model.compensationRunning {
+                    ProgressView().controlSize(.small)
+                    Text(model.compensationStatus).font(.system(size: 12)).foregroundStyle(theme.textDim)
+                    Button("Stop") { model.ampTask?.cancel(); model.stopPink(); model.compensationRunning = false }.buttonStyle(SubtleButtonStyle())
+                } else {
+                    GatedButton(title: model.compensation.isEmpty ? "Run boost check" : "Check again",
+                                blockedReason: (model.demoMode || model.splOffsetDB != nil) ? nil : "calibrate the mics first",
+                                style: AccentButtonStyle()) { model.withSafetyWarning { model.startCompensationCheck() } }
+                        .disabled(!model.canMeasure)
+                }
+            }
+            Text(String(format: "For each speaker: how much more signal (above the normal limit, but never clipping digitally) it needs to reach %.0f dB, and how much of that its amp takes cleanly. Nothing is applied until you choose.", model.compensationTarget))
+                .font(.system(size: 12)).foregroundStyle(theme.textDim).fixedSize(horizontal: false, vertical: true)
+            if !model.compensation.isEmpty {
+                HStack {
+                    Text("Speaker").frame(width: 90, alignment: .leading)
+                    Text("Needs").frame(width: 70, alignment: .leading)
+                    Text("Safe boost").frame(width: 90, alignment: .leading)
+                    Text("Reaches").frame(width: 80, alignment: .leading)
+                    Text("Amp input").frame(width: 90, alignment: .leading)
+                    Spacer()
+                }.font(.system(size: 11, weight: .bold)).foregroundStyle(theme.textDim)
+                ForEach(model.compensation) { r in
+                    HStack {
+                        HStack(spacing: 6) { Circle().fill(theme.color(forSpeaker: r.speaker)).frame(width: 8, height: 8); Text(r.speaker).fontWeight(.bold) }
+                            .frame(width: 90, alignment: .leading)
+                        Text(r.neededDB > 0 ? String(format: "+%.0f dB", r.neededDB) : "–").frame(width: 70, alignment: .leading)
+                        Text(r.safeBoostDB > 0 ? String(format: "+%.0f dB", r.safeBoostDB) : "–").frame(width: 90, alignment: .leading)
+                            .foregroundStyle(r.safeBoostDB < r.neededDB ? theme.warn : theme.text)
+                        Text(r.reachesSPL.map { String(format: "%.1f dB", $0) } ?? "–").frame(width: 80, alignment: .leading)
+                            .foregroundStyle((r.reachesSPL ?? 0) >= r.targetSPL - 1 ? theme.good : theme.warn)
+                        Text(r.thdPercent.map { String(format: "%.1f %%", $0) } ?? "–").frame(width: 90, alignment: .leading)
+                        Text(r.note).font(.system(size: 11)).foregroundStyle(theme.textDim).lineLimit(2)
+                        Spacer()
+                        if r.safeBoostDB > 0 {
+                            if model.boostDB(r.speaker) == r.safeBoostDB {
+                                Pill(text: "Applied", color: theme.warn)
+                            } else {
+                                Button("Apply…") { model.pendingCompensation = [r] }.buttonStyle(SubtleButtonStyle())
+                            }
+                        }
+                    }
+                    .font(.system(size: 13, design: .monospaced))
+                    .padding(.vertical, 3)
+                }
+                let applicable = model.compensation.filter { $0.safeBoostDB > 0 }
+                if !applicable.isEmpty {
+                    Button("Apply all suggested boosts…") { model.pendingCompensation = applicable }.buttonStyle(AccentButtonStyle(color: theme.warn))
+                }
+            }
+        }
+        .panel()
+        .alert("Apply software boost?", isPresented: Binding(get: { model.pendingCompensation != nil }, set: { if !$0 { model.pendingCompensation = nil } })) {
+            Button("Cancel", role: .cancel) { model.pendingCompensation = nil }
+            Button("Apply") { if let r = model.pendingCompensation { model.applyCompensation(r) }; model.pendingCompensation = nil }
+        } message: {
+            Text((model.pendingCompensation ?? []).map { String(format: "%@ +%.0f dB", $0.speaker, $0.safeBoostDB) }.joined(separator: ", ")
+                 + ". These speakers get a hotter signal into their amps, above the normal limit (never clipping digitally). Their amps were checked clean at these levels, and 80 dB and each speaker's distortion ceiling still apply. Your call; saved with your rig, undo any time.")
         }
     }
 }
