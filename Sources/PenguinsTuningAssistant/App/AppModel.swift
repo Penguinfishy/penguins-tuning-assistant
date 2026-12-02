@@ -169,6 +169,11 @@ final class AppModel: ObservableObject {
     @Published var pinkAt70: (channel: Int, levelDBFS: Double, weighting: SPLWeighting)?
     @Published var splWalkIndex = 0
     @Published var walkRamping = false
+    @Published var quickIndex = 0
+    @Published var quickPhase: QuickPhase = .idle
+    var quickTask: Task<Void, Never>?
+    /// Demo only: the simulated amp knob (dB).
+    @Published var demoAmpGainDB: Double = -12
     /// Airplane / noise pause during a run: the current sweep is thrown away and rerun after Resume.
     @Published var noisePaused = false
     var noisePauseStarted: Date?

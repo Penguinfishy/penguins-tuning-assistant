@@ -65,7 +65,7 @@ struct PageView: View {
         case .farthest: FarthestView()
         case .roomMap: RoomMapView()
         case .mics: MicSetupView()
-        case .spl: SPLWalkView()
+        case .spl: SPLPage()
         case .basis: BasisView()
         case .run: RunView()
         case .results: ResultsView()
