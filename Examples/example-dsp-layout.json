@@ -1,0 +1,143 @@
+{
+  "blocks" : [
+    {
+      "device" : "dsp1",
+      "id" : "in1",
+      "label" : "Source L",
+      "type" : "input",
+      "vendor_object_id" : null
+    },
+    {
+      "device" : "dsp1",
+      "id" : "dly_L",
+      "label" : "Delay L",
+      "params" : {
+        "delay_ms" : {
+          "max" : 10,
+          "min" : 0
+        }
+      },
+      "speaker" : "L",
+      "type" : "delay"
+    },
+    {
+      "bands" : 32,
+      "device" : "dsp1",
+      "id" : "peq_L",
+      "label" : "PEQ L",
+      "params" : {
+        "bandwidth_oct" : {
+          "max" : 5,
+          "min" : 0.05
+        },
+        "freq_hz" : {
+          "max" : 20000,
+          "min" : 20
+        },
+        "gain_db" : {
+          "max" : 15,
+          "min" : -15
+        }
+      },
+      "speaker" : "L",
+      "type" : "peq"
+    },
+    {
+      "device" : "dsp2",
+      "id" : "xo_sub",
+      "label" : "Sub LP",
+      "params" : {
+        "freq_hz" : {
+          "max" : 200,
+          "min" : 20
+        },
+        "slope" : [
+          "12",
+          "24",
+          "48"
+        ]
+      },
+      "speaker" : "Sub",
+      "type" : "crossover"
+    },
+    {
+      "device" : "dsp1",
+      "id" : "out1",
+      "label" : "Out 1",
+      "speaker" : "L",
+      "type" : "output"
+    }
+  ],
+  "canvas" : {
+    "dly_L" : [
+      200,
+      60
+    ],
+    "in1" : [
+      40,
+      60
+    ],
+    "out1" : [
+      520,
+      60
+    ],
+    "peq_L" : [
+      360,
+      60
+    ],
+    "xo_sub" : [
+      200,
+      200
+    ]
+  },
+  "connections" : [
+    {
+      "from" : "in1",
+      "to" : "dly_L"
+    },
+    {
+      "from" : "dly_L",
+      "to" : "peq_L"
+    },
+    {
+      "from" : "peq_L",
+      "to" : "out1"
+    }
+  ],
+  "devices" : [
+    {
+      "adapter" : "nexia-text",
+      "address" : "192.168.0.50",
+      "id" : "dsp1",
+      "model" : "TO CONFIRM",
+      "role" : "assign on the layout page",
+      "vendor" : "biamp"
+    },
+    {
+      "adapter" : "none",
+      "address" : null,
+      "id" : "dsp2",
+      "model" : "any DSP",
+      "role" : "assign on the layout page",
+      "vendor" : "generic"
+    }
+  ],
+  "format" : "room-tuner-dsp-layout",
+  "output_assignments" : {
+    "L" : "Interface out 1",
+    "R" : "Interface out 2",
+    "Sub" : "Interface out 3"
+  },
+  "settings" : {
+    "peq_L" : {
+      "bands" : [
+        {
+          "bandwidth_oct" : 0.5,
+          "freq_hz" : 90,
+          "gain_db" : -3
+        }
+      ]
+    }
+  },
+  "version" : "0.2-proposal"
+}

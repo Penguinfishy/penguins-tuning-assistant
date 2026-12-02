@@ -1,0 +1,20 @@
+{
+  "room_width_in": 144,
+  "room_depth_in": 176,
+  "room_height_in": 102,
+  "speakers": [
+    { "speaker": "L",   "x_in": 48,  "y_in": 20,  "z_in": 40, "yaw_deg": 25,   "pitch_deg": 0 },
+    { "speaker": "R",   "x_in": 96,  "y_in": 20,  "z_in": 40, "yaw_deg": -25,  "pitch_deg": 0 },
+    { "speaker": "C",   "x_in": 72,  "y_in": 14,  "z_in": 36, "yaw_deg": 0,    "pitch_deg": 0 },
+    { "speaker": "LFE", "x_in": 60,  "y_in": 18,  "z_in": 8,  "yaw_deg": 0,    "pitch_deg": 0 },
+    { "speaker": "Ls",  "x_in": 6,   "y_in": 96,  "z_in": 48, "yaw_deg": 80,   "pitch_deg": 0 },
+    { "speaker": "Rs",  "x_in": 138, "y_in": 96,  "z_in": 48, "yaw_deg": -80,  "pitch_deg": 0 },
+    { "speaker": "Lrs", "x_in": 6,   "y_in": 172, "z_in": 54, "yaw_deg": 140,  "pitch_deg": 0 },
+    { "speaker": "Rrs", "x_in": 130, "y_in": 140, "z_in": 52, "yaw_deg": -140, "pitch_deg": 0 },
+    { "speaker": "Ltf", "x_in": 50,  "y_in": 60,  "z_in": 100, "yaw_deg": 20,  "pitch_deg": -45 },
+    { "speaker": "Rtf", "x_in": 94,  "y_in": 60,  "z_in": 100, "yaw_deg": -20, "pitch_deg": -45 },
+    { "speaker": "Ltr", "x_in": 50,  "y_in": 130, "z_in": 96, "yaw_deg": 160,  "pitch_deg": -45 },
+    { "speaker": "Rtr", "x_in": 94,  "y_in": 130, "z_in": 96, "yaw_deg": -160, "pitch_deg": -45 },
+    { "speaker": "RearSub", "x_in": 72, "y_in": 166, "z_in": 8, "yaw_deg": 180, "pitch_deg": 0 }
+  ]
+}
