@@ -9,13 +9,17 @@ enum QuickPhase: Equatable {
     case idle
     case ramping
     case needsAmp(Double)   // dB the amp needs to come up
+    case holding(Int)       // at the loud end: holding steady so the meter settles (seconds left)
     case fine               // near target: user fine-tunes against the real meter
     case finished
 }
 
 extension AppModel {
-    static let quickTarget = SafetyLimits.baseSPL
-    static let quickBand: ClosedRange<Double> = 68...72
+    /// Per speaker: the quiet end, the 70 dB base, and the loud end (the hard ceiling). All confirmed on the real meter.
+    static let quickTargets: [Double] = [60, SafetyLimits.baseSPL, SafetyLimits.hardCeilingSPL]
+    static let holdSecondsAtTop = 4
+    var quickTarget: Double { Self.quickTargets[min(quickStage, Self.quickTargets.count - 1)] }
+    var quickBand: ClosedRange<Double> { (quickTarget - 2)...(quickTarget + 2) }
 
     var quickSpeakers: [Speaker] { activeSpeakers.filter { rig.speakerOutputs[$0.name] != nil } }
     var quickSpeaker: Speaker? { quickIndex < quickSpeakers.count ? quickSpeakers[quickIndex] : nil }
@@ -46,9 +50,17 @@ extension AppModel {
             banner(.success, "All speakers set to 70 dB", "Levels are saved. Next: the basis room test.")
             return
         }
-        startPink(channel: ch, startDBFS: SafetyLimits.firstStepDBFS, targetSPL: Self.quickTarget)
+        quickStage = 0
+        startPink(channel: ch, startDBFS: SafetyLimits.firstStepDBFS, targetSPL: quickTarget)
+        beginQuickStage()
+    }
+
+    /// Starts ramping toward the current stage's target, continuing from the current level.
+    func beginQuickStage() {
+        quickTask?.cancel()
+        pinkTargetSPL = quickTarget
         quickPhase = .ramping
-        addLog(.step, "Quick level: \(sp.name) ramping toward 70 dB")
+        addLog(.step, String(format: "Quick level: %@ ramping toward %.0f dB", quickSpeaker?.name ?? "", quickTarget))
         quickTask = Task { [weak self] in await self?.quickLoop() }
     }
 
@@ -59,27 +71,42 @@ extension AppModel {
             if Task.isCancelled { return }
             guard let mic = quickMicSPL else { continue }
             // Hard ceiling: back off at once.
-            if mic > SafetyLimits.hardCeilingSPL + 0.5 {
-                setPinkQuiet(pinkLevelDBFS - 6)
-                banner(.alert, "Over \(Int(SafetyLimits.hardCeilingSPL)) dB", "Backed off 6 dB. Turn the amp down a little.")
+            if mic > SafetyLimits.hardCeilingSPL + 0.75 {
+                setPinkQuiet(pinkLevelDBFS - 3)
+                banner(.alert, "Over \(Int(SafetyLimits.hardCeilingSPL)) dB", "Backed off 3 dB.")
                 continue
             }
-            let gap = Self.quickTarget - mic
+            let gap = quickTarget - mic
+            let atTop = quickTarget >= SafetyLimits.hardCeilingSPL
             switch quickPhase {
             case .ramping:
-                if gap <= 0.3 { quickPhase = .fine; continue }
+                if gap <= 0.3 {
+                    if atTop { await holdAtTop() } else { quickPhase = .fine }
+                    continue
+                }
                 if pinkLevelDBFS >= pinkMaxDBFS - 0.01 { quickPhase = .needsAmp(gap); continue }
                 // Faster when far away; the Slow meter lags, so slow down as it closes in.
-                let step = gap > 10 ? 2.0 : (gap > 4 ? 1.0 : (gap > 1.5 ? 0.5 : 0.25))
+                // At the loud end, creep the last few dB.
+                let step = atTop && gap <= 6 ? (gap > 2 ? 0.5 : 0.25) : (gap > 10 ? 2.0 : (gap > 4 ? 1.0 : (gap > 1.5 ? 0.5 : 0.25)))
                 if !demoMode && gap <= 4 { try? await Task.sleep(nanoseconds: 350_000_000) }
                 setPinkQuiet(pinkLevelDBFS + step)
             case .needsAmp:
                 // The user is turning the amp knob; follow the mic live.
                 if abs(gap) <= 1.5 { quickPhase = .fine } else { quickPhase = .needsAmp(gap) }
-            case .fine, .idle, .finished:
+            case .fine, .idle, .finished, .holding:
                 continue
             }
         }
+    }
+
+    /// Holds the loud end steady for a few seconds so a real meter (Slow) settles, then asks for confirmation.
+    private func holdAtTop() async {
+        for left in stride(from: Self.holdSecondsAtTop, through: 1, by: -1) {
+            if Task.isCancelled { return }
+            quickPhase = .holding(left)
+            try? await Task.sleep(nanoseconds: demoMode ? 300_000_000 : 1_000_000_000)
+        }
+        quickPhase = .fine
     }
 
     /// Fine-tune against the real meter.
@@ -90,30 +117,59 @@ extension AppModel {
             return
         }
         if db > 0 && pinkLevelDBFS >= pinkMaxDBFS - 0.01 {
-            if let m = quickMicSPL { quickPhase = .needsAmp(Self.quickTarget - m) }
+            if let m = quickMicSPL { quickPhase = .needsAmp(quickTarget - m) }
             return
         }
         setPinkQuiet(pinkLevelDBFS + db)
     }
 
-    /// The user's real meter reads 70: save this speaker's level and move on.
+    /// 80 dB is a distortion check: the user heard distortion, so drop 2 dB and let them find where it's clean.
+    func quickDistortion() {
+        quickHeardDistortion = true
+        setPinkQuiet(pinkLevelDBFS - 2)
+        addLog(.flag, "Quick level: \(quickSpeaker?.name ?? "") distorts near 80 dB; lowering to find the clean level")
+    }
+
+    /// The user's real meter reads the stage's target (60 / 70), or at 80 it sounds clean: save it and move on.
     func quickGood() {
         guard let sp = quickSpeaker, var w = session.splWalk else { return }
         let mic = quickMicSPL
-        if let i = w.readings.firstIndex(where: { $0.speaker == sp.name && $0.targetSPL == Self.quickTarget }) {
+        let target = quickTarget
+        if target >= SafetyLimits.hardCeilingSPL {
+            // Distortion check. If it was lowered to sound clean, that level becomes this speaker's limit.
+            let level = mic ?? target
+            if quickHeardDistortion || level < target - 0.5 {
+                w.ceilings[sp.name] = (level * 2).rounded(.down) / 2
+                banner(.warning, "\(sp.displayName): clean up to about \(String(format: "%.1f", level)) dB", "That's its loudness limit; sweeps and tests stay under it.")
+                addLog(.change, String(format: "%@ loudness limit set to %.1f dB (distortion above)", sp.name, level))
+            } else {
+                addLog(.step, "\(sp.name) sounds clean at 80 dB")
+            }
+            quickHeardDistortion = false
+        }
+        if let i = w.readings.firstIndex(where: { $0.speaker == sp.name && $0.targetSPL == target }), target < SafetyLimits.hardCeilingSPL || !quickHeardDistortion {
             w.readings[i].outputDBFS = pinkLevelDBFS
-            w.readings[i].typed = Self.quickTarget        // the user confirmed their meter reads 70
+            w.readings[i].typed = target            // confirmed on the user's real meter
             w.readings[i].weighting = .c
             w.readings[i].micReadingSPL = mic
         }
         session.splWalk = w
-        session.basis = session.basis ?? BasisRoomTest(sampleRate: sampleRate)
-        session.basis?.startingLevelsSPL[sp.name] = Self.quickTarget
-        addLog(.step, String(format: "Quick level: %@ = 70 dB on the meter at %.1f dBFS (mic read %.1f)", sp.name, pinkLevelDBFS, mic ?? .nan),
-               stepKey: "quick:\(sp.name)")
+        if target == SafetyLimits.baseSPL {
+            session.basis = session.basis ?? BasisRoomTest(sampleRate: sampleRate)
+            session.basis?.startingLevelsSPL[sp.name] = target
+        }
+        addLog(.step, String(format: "Quick level: %@ = %.0f dB on the meter at %.1f dBFS (mic read %.1f)", sp.name, target, pinkLevelDBFS, mic ?? .nan),
+               stepKey: "quick:\(sp.name):\(Int(target))")
         saveSession()
-        quickIndex += 1
-        startQuickSpeaker()
+        if quickStage + 1 < Self.quickTargets.count {
+            quickStage += 1
+            beginQuickStage()
+        } else {
+            // Back down before switching speakers.
+            setPinkQuiet(SafetyLimits.firstStepDBFS)
+            quickIndex += 1
+            startQuickSpeaker()
+        }
     }
 
     func quickSkip() { quickIndex += 1; startQuickSpeaker() }

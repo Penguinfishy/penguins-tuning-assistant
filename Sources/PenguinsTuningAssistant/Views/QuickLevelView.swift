@@ -25,7 +25,7 @@ struct QuickLevelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SectionTitle(title: "Quick level setup",
-                         subtitle: "Sets every speaker to 70 dB at the seat. The app brings each one up using the mic, tells you if your amp needs turning up, and you finish it against your real meter.")
+                         subtitle: "Sets each speaker's level: 60 dB, then 70 dB, checked on your real meter (press Correct, or adjust Up/Down first). Then a distortion check: it holds at 80 dB for 4 seconds while you listen. The app brings each step up using the mic and tells you if your amp needs turning up.")
             if !model.demoMode && model.splOffsetDB == nil {
                 Label("Calibrate the mics first (Mic Setup, steps 2 and 3). The quick setup uses them to find 70 dB.", systemImage: "mic.badge.xmark")
                     .foregroundStyle(theme.warn).panel(padding: 12)
@@ -69,10 +69,17 @@ struct QuickLevelView: View {
                     Text(sp?.displayName ?? "").font(.system(size: 38, weight: .bold))
                 }
                 Spacer()
+                HStack(spacing: 6) {
+                    ForEach(Array(AppModel.quickTargets.enumerated()), id: \.offset) { i, t in
+                        Text("\(Int(t))").font(.system(size: 13, weight: .bold, design: .rounded))
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(Capsule().fill(i < model.quickStage ? theme.good.opacity(0.3) : (i == model.quickStage ? theme.accent.opacity(0.35) : theme.panelRaised)))
+                    }
+                }
                 Text("Speaker \(model.quickIndex + 1) of \(model.quickSpeakers.count)").font(.system(size: 13)).foregroundStyle(theme.textDim)
             }
             Text(message(mic)).font(.system(size: 17, weight: .semibold)).foregroundStyle(messageColor).fixedSize(horizontal: false, vertical: true)
-            LevelLine(value: mic, target: AppModel.quickTarget, band: AppModel.quickBand, ceiling: SafetyLimits.hardCeilingSPL)
+            LevelLine(value: mic, target: model.quickTarget, band: model.quickBand, ceiling: SafetyLimits.hardCeilingSPL)
                 .frame(height: 74)
             HStack(spacing: 12) {
                 Button { model.quickNudge(-0.5) } label: { Label("Down", systemImage: "arrowtriangle.down.fill").frame(minWidth: 90) }
@@ -80,12 +87,16 @@ struct QuickLevelView: View {
                 Button { model.quickNudge(0.5) } label: { Label("Up", systemImage: "arrowtriangle.up.fill").frame(minWidth: 90) }
                     .buttonStyle(SubtleButtonStyle()).keyboardShortcut(.upArrow, modifiers: .command)
                 Text("0.5 dB per click (⌘↑ / ⌘↓)").font(.system(size: 11)).foregroundStyle(theme.textFaint)
+                if atTop && !isHolding && model.quickPhase != .ramping {
+                    Button { model.quickDistortion() } label: { Label("I hear distortion", systemImage: "waveform.badge.exclamationmark") }
+                        .buttonStyle(AccentButtonStyle(color: theme.bad))
+                }
                 Spacer()
                 Button { model.quickGood() } label: {
-                    Label("Good: my meter reads 70", systemImage: "checkmark.circle.fill").font(.system(size: 15, weight: .bold))
+                    Label(atTop ? "Sounds clean" : "Correct: my meter reads \(Int(model.quickTarget))", systemImage: "checkmark.circle.fill").font(.system(size: 15, weight: .bold))
                 }
                 .buttonStyle(AccentButtonStyle(color: theme.good, large: true))
-                .disabled(model.quickPhase == .ramping)
+                .disabled(model.quickPhase == .ramping || isHolding)
                 .keyboardShortcut(.return, modifiers: [])
             }
             HStack {
@@ -105,16 +116,27 @@ struct QuickLevelView: View {
 
     func message(_ mic: Double?) -> String {
         switch model.quickPhase {
-        case .ramping: return "Bringing it up… (the mic is listening)"
+        case .ramping:
+            return model.quickTarget >= SafetyLimits.hardCeilingSPL
+                ? "Creeping up to 80 dB, the loudest it will go…"
+                : String(format: "Bringing it up to %.0f dB… (the mic is listening)", model.quickTarget)
+        case .holding(let s): return "Holding at 80 dB for \(s) s. Listen for distortion (crackle, buzz, harshness)."
         case .needsAmp(let db):
             return db > 0
                 ? String(format: "Turn the amp up about %.0f dB for this speaker. Watch the marker move into the green.", db.rounded(.up))
                 : String(format: "Too loud: turn the amp down about %.0f dB.", (-db).rounded(.up))
         case .fine:
-            return "Close. Now look at your real SPL meter: click Up or Down until it reads 70, then press Good."
+            return model.quickTarget >= SafetyLimits.hardCeilingSPL
+                ? (model.quickHeardDistortion
+                   ? "Click Down until it sounds clean, then press Sounds clean. That becomes this speaker's limit."
+                   : "Distortion check: does it sound clean at 80 dB? Press Sounds clean, or I hear distortion.")
+                : "Check your real SPL meter: if it reads \(Int(model.quickTarget)), press Correct. If not, click Up or Down until it does."
         default: return ""
         }
     }
+
+    var atTop: Bool { model.quickTarget >= SafetyLimits.hardCeilingSPL }
+    var isHolding: Bool { if case .holding = model.quickPhase { return true }; return false }
 
     var messageColor: Color {
         if case .needsAmp = model.quickPhase { return theme.warn }
@@ -124,7 +146,7 @@ struct QuickLevelView: View {
     var doneList: some View {
         let w = model.session.splWalk
         let done = model.quickSpeakers.compactMap { sp -> (String, Double)? in
-            guard let r = w?.readings.first(where: { $0.speaker == sp.name && $0.targetSPL == AppModel.quickTarget && $0.typed != nil }) else { return nil }
+            guard let r = w?.readings.first(where: { $0.speaker == sp.name && $0.targetSPL == SafetyLimits.baseSPL && $0.typed != nil }) else { return nil }
             return (sp.name, r.outputDBFS)
         }
         return Group {

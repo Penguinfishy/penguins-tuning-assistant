@@ -170,6 +170,8 @@ final class AppModel: ObservableObject {
     @Published var splWalkIndex = 0
     @Published var walkRamping = false
     @Published var quickIndex = 0
+    @Published var quickStage = 0
+    @Published var quickHeardDistortion = false
     @Published var quickPhase: QuickPhase = .idle
     var quickTask: Task<Void, Never>?
     /// Demo only: the simulated amp knob (dB).
