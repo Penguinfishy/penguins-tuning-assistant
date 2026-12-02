@@ -50,7 +50,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSHumanReadableCopyright</key><string>GPLv3. Source: github.com/…/penguins-tuning-assistant</string>
+    <key>NSHumanReadableCopyright</key><string>GPLv3. Source: github.com/Penguinfishy/penguins-tuning-assistant</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Penguins Tuning Assistant listens to your measurement mics through your audio interface to measure your speakers.</string>
     <key>NSLocalNetworkUsageDescription</key>

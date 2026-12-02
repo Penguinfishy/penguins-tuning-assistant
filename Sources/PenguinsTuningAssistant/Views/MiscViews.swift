@@ -309,7 +309,7 @@ struct SettingsView: View {
                     AppIconView(size: 64)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("\(AppInfo.name) \(AppInfo.version)").font(.system(size: 15, weight: .semibold))
-                        Text("Open source under the \(AppInfo.license). Source: github.com/…/\(AppInfo.repo)").font(.system(size: 12)).foregroundStyle(theme.textDim)
+                        Text("Open source under the \(AppInfo.license). Source: github.com/Penguinfishy/\(AppInfo.repo)").font(.system(size: 12)).foregroundStyle(theme.textDim)
                         Text("Nothing is loaded onto or changed on your gear without your approval each time. 70 dB C-slow is the start level; 85 dB is the hard ceiling.")
                             .font(.system(size: 12)).foregroundStyle(theme.textDim)
                     }
