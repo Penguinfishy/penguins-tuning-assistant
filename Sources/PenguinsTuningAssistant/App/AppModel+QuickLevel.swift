@@ -27,7 +27,7 @@ extension AppModel {
     /// What the seat mic hears right now (demo: simulated room plus the simulated amp knob).
     var quickMicSPL: Double? {
         if demoMode, let sp = quickSpeaker, pinkChannel != nil {
-            return virtualRoom.splFor(speaker: sp.name, outputDBFS: pinkLevelDBFS) + demoAmpGainDB
+            return virtualRoom.splFor(speaker: sp.name, outputDBFS: pinkLevelDBFS) + demoAmpGain(sp.name)
         }
         return pinkChannel == nil ? nil : liveSPL
     }
@@ -59,41 +59,60 @@ extension AppModel {
     func beginQuickStage() {
         quickTask?.cancel()
         pinkTargetSPL = quickTarget
+        quickUserAdjustedStep = false
         quickPhase = .ramping
         addLog(.step, String(format: "Quick level: %@ ramping toward %.0f dB", quickSpeaker?.name ?? "", quickTarget))
         quickTask = Task { [weak self] in await self?.quickLoop() }
     }
 
     /// Ramps up (big steps far from 70, small steps near it), then keeps watching for the amp-knob / fine stage.
+    /// Ramp loop. Decisions use an AVERAGE of readings taken after the meter has settled, so one wobbly pink-noise
+    /// reading can't end the ramp early. If it sits short of the target with no input from you, it ramps again.
     private func quickLoop() async {
+        var history: [Double] = []          // readings since the last level change
+        var lastStep = Date.distantPast
+        let tick: UInt64 = demoMode ? 100_000_000 : 250_000_000
+        let settle: TimeInterval = demoMode ? 0.3 : 1.2   // Slow meter lag before readings count
         while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: demoMode ? 80_000_000 : 250_000_000)
+            try? await Task.sleep(nanoseconds: tick)
             if Task.isCancelled { return }
             guard let mic = quickMicSPL else { continue }
             // Hard ceiling: back off at once.
             if mic > SafetyLimits.hardCeilingSPL + 0.75 {
                 setPinkQuiet(pinkLevelDBFS - 3)
+                history.removeAll(); lastStep = Date()
                 banner(.alert, "Over \(Int(SafetyLimits.hardCeilingSPL)) dB", "Backed off 3 dB.")
                 continue
             }
-            let gap = quickTarget - mic
+            if Date().timeIntervalSince(lastStep) >= settle { history.append(mic) }
+            if history.count > 6 { history.removeFirst() }
+            let avg = history.isEmpty ? mic : history.reduce(0, +) / Double(history.count)
+            let gap = quickTarget - avg
             let atTop = quickTarget >= SafetyLimits.hardCeilingSPL
             switch quickPhase {
             case .ramping:
-                if gap <= 0.3 {
+                // Far below: climb without waiting for the meter. Close: wait for a settled average first.
+                let far = (quickTarget - mic) > 6
+                if !far && history.count < 3 { continue }
+                if gap <= 0.4 {
                     if atTop { await holdAtTop() } else { quickPhase = .fine }
                     continue
                 }
                 if pinkLevelDBFS >= pinkMaxDBFS - 0.01 { quickPhase = .needsAmp(gap); continue }
-                // Faster when far away; the Slow meter lags, so slow down as it closes in.
-                // At the loud end, creep the last few dB.
-                let step = atTop && gap <= 6 ? (gap > 2 ? 0.5 : 0.25) : (gap > 10 ? 2.0 : (gap > 4 ? 1.0 : (gap > 1.5 ? 0.5 : 0.25)))
-                if !demoMode && gap <= 4 { try? await Task.sleep(nanoseconds: 350_000_000) }
-                setPinkQuiet(pinkLevelDBFS + step)
+                let step = atTop && gap <= 6 ? (gap > 2 ? 0.5 : 0.25) : (gap > 10 ? 1.0 : (gap > 3 ? 0.5 : 0.25))
+                setPinkQuiet(pinkLevelDBFS + min(step, max(gap, 0.25)))
+                history.removeAll(); lastStep = Date()
+            case .fine:
+                // Sitting short of the target and you haven't adjusted recently: keep going.
+                // Only if you haven't touched Up/Down on this step: your real meter outranks the mic.
+                if !atTop, !quickUserAdjustedStep, history.count >= 4, gap > 1.0, Date().timeIntervalSince(quickLastUserNudge) > 4 {
+                    quickPhase = .ramping
+                }
             case .needsAmp:
-                // The user is turning the amp knob; follow the mic live.
-                if abs(gap) <= 1.5 { quickPhase = .fine } else { quickPhase = .needsAmp(gap) }
-            case .fine, .idle, .finished, .holding:
+                if abs(gap) <= 1.5 { quickPhase = .fine }
+                else if pinkLevelDBFS < pinkMaxDBFS - 0.5 && gap > 0 { quickPhase = .ramping }
+                else { quickPhase = .needsAmp(gap) }
+            case .idle, .finished, .holding:
                 continue
             }
         }
@@ -111,6 +130,8 @@ extension AppModel {
 
     /// Fine-tune against the real meter.
     func quickNudge(_ db: Double) {
+        quickLastUserNudge = Date()
+        quickUserAdjustedStep = true
         if quickPhase == .ramping { quickTask?.cancel(); quickPhase = .fine; quickTask = Task { [weak self] in await self?.quickLoop() } }
         if db > 0, let m = quickMicSPL, m + db > SafetyLimits.hardCeilingSPL {
             banner(.warning, "That would pass \(Int(SafetyLimits.hardCeilingSPL)) dB", "Not going higher.")

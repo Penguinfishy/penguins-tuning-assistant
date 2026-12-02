@@ -172,6 +172,16 @@ final class AppModel: ObservableObject {
     @Published var quickIndex = 0
     @Published var quickStage = 0
     @Published var quickHeardDistortion = false
+    var quickLastUserNudge = Date.distantPast
+    var quickUserAdjustedStep = false
+    // Amp check
+    @Published var ampSurvey: [AmpSurveyResult] = []
+    @Published var ampPhase: AmpPhase = .idle
+    @Published var ampScreenIndex = 0
+    @Published var ampInBandSince: Date?
+    @Published var demoAmpGains: [String: Double] = [:]
+    var ampTask: Task<Void, Never>?
+    var savedTimeConstant: SPLTimeConstant?
     @Published var quickPhase: QuickPhase = .idle
     var quickTask: Task<Void, Never>?
     /// Demo only: the simulated amp knob (dB).

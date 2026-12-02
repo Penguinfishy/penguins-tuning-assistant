@@ -30,6 +30,7 @@ struct QuickLevelView: View {
                 Label("Calibrate the mics first (Mic Setup, steps 2 and 3). The quick setup uses them to find 70 dB.", systemImage: "mic.badge.xmark")
                     .foregroundStyle(theme.warn).panel(padding: 12)
             }
+            if model.quickPhase == .idle || model.quickPhase == .finished { AmpCheckCard() }
             switch model.quickPhase {
             case .idle:
                 startCard
@@ -82,11 +83,13 @@ struct QuickLevelView: View {
             LevelLine(value: mic, target: model.quickTarget, band: model.quickBand, ceiling: SafetyLimits.hardCeilingSPL)
                 .frame(height: 74)
             HStack(spacing: 12) {
-                Button { model.quickNudge(-0.5) } label: { Label("Down", systemImage: "arrowtriangle.down.fill").frame(minWidth: 90) }
-                    .buttonStyle(SubtleButtonStyle()).keyboardShortcut(.downArrow, modifiers: .command)
-                Button { model.quickNudge(0.5) } label: { Label("Up", systemImage: "arrowtriangle.up.fill").frame(minWidth: 90) }
-                    .buttonStyle(SubtleButtonStyle()).keyboardShortcut(.upArrow, modifiers: .command)
-                Text("0.5 dB per click (⌘↑ / ⌘↓)").font(.system(size: 11)).foregroundStyle(theme.textFaint)
+                Button { model.quickNudge(-3) } label: { Label("Down 3 dB", systemImage: "arrowtriangle.down.fill").frame(minWidth: 110) }
+                    .buttonStyle(AccentButtonStyle(color: theme.accent)).keyboardShortcut(.downArrow, modifiers: .command)
+                Button { model.quickNudge(3) } label: { Label("Up 3 dB", systemImage: "arrowtriangle.up.fill").frame(minWidth: 110) }
+                    .buttonStyle(AccentButtonStyle(color: theme.accent)).keyboardShortcut(.upArrow, modifiers: .command)
+                Button { model.quickNudge(-1) } label: { Text("−1") }.buttonStyle(SubtleButtonStyle()).keyboardShortcut(.downArrow, modifiers: [.command, .shift])
+                Button { model.quickNudge(1) } label: { Text("+1") }.buttonStyle(SubtleButtonStyle()).keyboardShortcut(.upArrow, modifiers: [.command, .shift])
+                Text("⌘↑/⌘↓ = 3 dB · ⇧⌘↑/⇧⌘↓ = 1 dB").font(.system(size: 11)).foregroundStyle(theme.textFaint)
                 if atTop && !isHolding && model.quickPhase != .ramping {
                     Button { model.quickDistortion() } label: { Label("I hear distortion", systemImage: "waveform.badge.exclamationmark") }
                         .buttonStyle(AccentButtonStyle(color: theme.bad))
@@ -123,7 +126,7 @@ struct QuickLevelView: View {
         case .holding(let s): return "Holding at 80 dB for \(s) s. Listen for distortion (crackle, buzz, harshness)."
         case .needsAmp(let db):
             return db > 0
-                ? String(format: "Turn the amp up about %.0f dB for this speaker. Watch the marker move into the green.", db.rounded(.up))
+                ? String(format: "Out of room: this speaker's amp needs about %.0f dB more. Run the Amp check (Stop, then Check all amps) to set every amp at once.", db.rounded(.up))
                 : String(format: "Too loud: turn the amp down about %.0f dB.", (-db).rounded(.up))
         case .fine:
             return model.quickTarget >= SafetyLimits.hardCeilingSPL

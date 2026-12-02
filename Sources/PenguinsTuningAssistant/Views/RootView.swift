@@ -29,6 +29,7 @@ struct RootView: View {
                 }
             }
         }
+        .overlay { if model.ampPhase == .adjusting { AmpAdjustScreen().transition(.opacity) } }
         .foregroundStyle(theme.text)
         .animation(.easeInOut(duration: 0.25), value: model.hasCompletedWizard)
         .sheet(isPresented: Binding(get: { model.safetyWarningPending != nil }, set: { if !$0 { model.safetyWarningPending = nil } })) {
