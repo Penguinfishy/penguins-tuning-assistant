@@ -67,6 +67,7 @@ struct PageView: View {
     var body: some View {
         switch page {
         case .home: DashboardView()
+        case .fastTune: FastTuneView()
         case .devices: DevicesView()
         case .speakers: SpeakersView()
         case .farthest: FarthestView()

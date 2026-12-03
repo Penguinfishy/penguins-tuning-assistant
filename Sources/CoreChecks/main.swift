@@ -343,6 +343,28 @@ struct FormatTests {
 }
 
 struct PipelineTests {
+    /// Fast Tune: mains only, 16 bells per main and 10 on the sub, with crossover, delay and a flatter result.
+    func fastTuneMainsOnly() {
+        let room = VirtualRoom()
+        let layout = room.layout
+        var meas: [String: SpeakerMeasurement] = [:]
+        for sp in layout.speakers(for: .mainsLRS) { meas[sp.name] = room.measure(sp, mics: MicSlot.defaults) }
+        let opts = TuningPipeline.Options(mode: .fullAuto, bellCounts: ["L": 16, "R": 16, "LFE": 10])
+        let out = TuningPipeline.run(layout: layout, workingMode: .mainsLRS, measurements: meas, previous: [:], options: opts)
+        let out2 = TuningPipeline.run(layout: layout, workingMode: .mainsLRS, measurements: meas, previous: out.settings, options: opts)
+        for (name, cap) in [("L", 16), ("R", 16), ("LFE", 10)] {
+            let n = out2.settings[name]?.peq.filter(\.enabled).count ?? -1
+            expect(n >= 1 && n <= cap, "\(name) has \(n) bands (max \(cap))")
+        }
+        expect(out2.settings["L"]?.highPass != nil && out2.settings["LFE"]?.lowPass != nil, "crossover missing")
+        expect(out2.settings["L"]?.highPass?.frequencyHz == out2.settings["LFE"]?.lowPass?.frequencyHz, "crossover points differ")
+        expect(Set(["L", "R", "LFE"]).allSatisfy { (out2.settings[$0]?.delayMs ?? -1) >= 0 })
+        let pb = Scorer.passbands(out2.settings, layout: layout)
+        let before = Scorer.score(layout: layout, corrected: meas.mapValues(\.response), perMic: [:], passbands: pb)
+        let after = Scorer.score(layout: layout, corrected: out2.predicted, perMic: [:], passbands: pb)
+        expect(after.flatness > before.flatness, "before \(before.flatness) after \(after.flatness)")
+    }
+
     func virtualRoomTuneFlipsInvertedSubAndImprovesScore() {
         let room = VirtualRoom()
         let layout = room.layout
@@ -443,5 +465,6 @@ runAll([
     ("FormatTests.positionsCSVAndRoomMapper", { try FormatTests().positionsCSVAndRoomMapper() }),
     ("FormatTests.rewTextRoundTrip", { FormatTests().rewTextRoundTrip() }),
     ("FormatTests.sessionStoreNeverOverwritesTunings", { try FormatTests().sessionStoreNeverOverwritesTunings() }),
-    ("PipelineTests.virtualRoomTuneFlipsInvertedSubAndImprovesScore", { PipelineTests().virtualRoomTuneFlipsInvertedSubAndImprovesScore() })
+    ("PipelineTests.virtualRoomTuneFlipsInvertedSubAndImprovesScore", { PipelineTests().virtualRoomTuneFlipsInvertedSubAndImprovesScore() }),
+    ("PipelineTests.fastTuneMainsOnly", { PipelineTests().fastTuneMainsOnly() })
 ])

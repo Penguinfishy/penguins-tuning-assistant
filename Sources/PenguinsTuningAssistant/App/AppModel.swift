@@ -4,13 +4,14 @@ import TuningCore
 import AudioIO
 
 enum Page: String, CaseIterable, Identifiable, Hashable {
-    case home, devices, speakers, farthest, roomMap, mics, spl, basis, run, results, alignment, eq, levels
+    case home, fastTune, devices, speakers, farthest, roomMap, mics, spl, basis, run, results, alignment, eq, levels
     case dspLayout, dspTiming, nexia, media, sessions, log, settings
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .home: return "Dashboard"
+        case .fastTune: return "Fast Tune (L R Sub)"
         case .devices: return "Devices & Routing"
         case .speakers: return "Speakers & Layout"
         case .farthest: return "Farthest Speaker"
@@ -36,6 +37,7 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
     var icon: String {
         switch self {
         case .home: return "square.grid.2x2"
+        case .fastTune: return "bolt.circle"
         case .devices: return "cable.connector"
         case .speakers: return "hifispeaker.2"
         case .farthest: return "ruler"
@@ -59,7 +61,7 @@ enum Page: String, CaseIterable, Identifiable, Hashable {
     }
 
     static let groups: [(String, [Page])] = [
-        ("", [.home]),
+        ("", [.home, .fastTune]),
         ("Setup", [.devices, .speakers, .farthest, .roomMap, .mics, .spl]),
         ("Measure & Tune", [.basis, .run, .results, .alignment, .eq, .levels]),
         ("DSP", [.dspLayout, .dspTiming, .nexia]),
@@ -151,6 +153,12 @@ final class AppModel: ObservableObject {
     @Published var positions: RoomPositions?
     @Published var dspLayout = DSPLayout.example
     @Published var selectedTuning: Int?
+    // Fast Tune (L R Sub)
+    @Published var fastPhase: FastTunePhase = .idle
+    @Published var fastProgress: Double = 0
+    @Published var fastBefore: [String: FrequencyResponse] = [:]
+    @Published var fastAfter: [String: FrequencyResponse] = [:]
+    @Published var fastTuningNumber: Int?
     @Published var runPhase: RunPhase = .idle
     @Published var checkRunResults: [String: CheckResult] = [:]
     @Published var interruptedRun: (url: URL, state: RunState)?
