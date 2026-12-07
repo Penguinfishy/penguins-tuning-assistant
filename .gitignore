@@ -5,3 +5,5 @@ build/
 .penguins-source-root
 Results Folder/
 *.xcodeproj/xcuserdata/
+Windows/**/bin/
+Windows/**/obj/
