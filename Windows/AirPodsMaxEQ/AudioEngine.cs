@@ -152,9 +152,15 @@ sealed class EqSampleProvider : ISampleProvider
         }
 
         int n = samples.Read(buf, offset, count);
-        if (!Enabled) return n;
-
         var d = design;
+        if (!Enabled)
+        {
+            // level-matched bypass: same loudness, no EQ
+            float g = d.BypassGain;
+            for (int i = 0; i < n; i++) buf[offset + i] *= g;
+            return n;
+        }
+
         var f = d.Filters;
         float pre = d.Preamp;
         for (int i = 0; i < n; i++)

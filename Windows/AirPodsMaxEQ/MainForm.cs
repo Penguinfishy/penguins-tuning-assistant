@@ -79,7 +79,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top, Height = 64, ForeColor = Color.DimGray,
             Text = "Setup: set Windows' default playback device to \"CABLE Input\" (VB-Audio Virtual Cable), " +
                    "pick \"CABLE Output\" above and the AirPods Max as the output, then press Start.\n" +
-                   "Hotkey: Ctrl+Alt+E toggles the EQ from anywhere. Closing this window keeps it running in the tray."
+                   "Ctrl+Alt+E flips EQ on/off from anywhere. Both settings play at the same loudness, so the comparison is fair."
         };
 
         // Dock=Top stacks in reverse add order
@@ -330,19 +330,6 @@ sealed class GraphPanel : Panel
         return m[^1].db;
     }
 
-    static double Magnitude(EqDesign d, double f, double fs)
-    {
-        double w = 2 * Math.PI * f / fs, cr = Math.Cos(w), ci = -Math.Sin(w), c2r = Math.Cos(2 * w), c2i = -Math.Sin(2 * w);
-        double db = 20 * Math.Log10(d.Preamp);
-        foreach (var q in d.Filters)
-        {
-            double nr = q.B0 + q.B1 * cr + q.B2 * c2r, ni = q.B1 * ci + q.B2 * c2i;
-            double dr = 1 + q.A1 * cr + q.A2 * c2r, di = q.A1 * ci + q.A2 * c2i;
-            db += 10 * Math.Log10((nr * nr + ni * ni) / (dr * dr + di * di));
-        }
-        return db;
-    }
-
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;
@@ -373,7 +360,7 @@ sealed class GraphPanel : Panel
         {
             double f = 20 * Math.Pow(1000, i / 300.0);
             double m = Interp(f) - Ref;
-            double c = Magnitude(design, f, fs) - preDb; // show the curve shape without the headroom offset
+            double c = design.ResponseDb(f, fs) - preDb; // show the curve shape without the headroom offset
             meas.Add(new PointF(X(f), Y(m)));
             corr.Add(new PointF(X(f), Y(c)));
             res.Add(new PointF(X(f), Y(m + (eqOn ? c : 0))));

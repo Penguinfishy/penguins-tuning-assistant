@@ -80,6 +80,11 @@ public sealed class EqDesign
 {
     public readonly Biquad[] Filters;
     public readonly float Preamp;
+    /// <summary>
+    /// Gain used while bypassed, so EQ off is about as loud as EQ on (fair A/B).
+    /// It's the average level change the EQ makes across 100 Hz–10 kHz.
+    /// </summary>
+    public readonly float BypassGain;
 
     public EqDesign(double sampleRate, double intensity)
     {
@@ -88,6 +93,24 @@ public sealed class EqDesign
             .Select(b => Biquad.Design(b, sampleRate, intensity))
             .ToArray();
         Preamp = (float)Math.Pow(10, AirPodsMaxProfile.PreampDb * intensity / 20);
+
+        double sum = 0; const int n = 200;
+        for (int i = 0; i < n; i++) sum += ResponseDb(100 * Math.Pow(100, i / (n - 1.0)), sampleRate);
+        BypassGain = (float)Math.Pow(10, sum / n / 20);
+    }
+
+    /// <summary>Total response in dB (filters + preamp) at frequency f.</summary>
+    public double ResponseDb(double f, double fs)
+    {
+        double w = 2 * Math.PI * f / fs, cr = Math.Cos(w), ci = -Math.Sin(w), c2r = Math.Cos(2 * w), c2i = -Math.Sin(2 * w);
+        double db = 20 * Math.Log10(Preamp);
+        foreach (var q in Filters)
+        {
+            double nr = q.B0 + q.B1 * cr + q.B2 * c2r, ni = q.B1 * ci + q.B2 * c2i;
+            double dr = 1 + q.A1 * cr + q.A2 * c2r, di = q.A1 * ci + q.A2 * c2i;
+            db += 10 * Math.Log10((nr * nr + ni * ni) / (dr * dr + di * di));
+        }
+        return db;
     }
 
     /// <summary>Equalizer APO config text, so the same curve can run system-wide without this app.</summary>

@@ -20,8 +20,11 @@ apps ──► CABLE Input ══ VB-Cable ══► CABLE Output ──► [Air
 ## Using it
 
 - **EQ ON / EQ OFF (bypass)**: the big button, the tray menu, or **Ctrl+Alt+E** from
-  anywhere. With bypass on, the audio passes through untouched. The EQ also turns its
-  volume down 6.5 dB to leave room for the boosts, so bypass sounds louder.
+  anywhere. Flip back and forth to hear the difference.
+- **Bypass is level-matched.** The EQ turns the volume down 6.5 dB to leave room for its
+  boosts. Bypass turns the volume down by the EQ's average level change (100 Hz–10 kHz),
+  so both settings play at about the same loudness. Otherwise the louder one would sound
+  better just because it's louder.
 - **Strength**: scales the correction from 0 to 100%.
 - Closing the window keeps the app in the tray. To quit, choose Exit from the tray menu.
 - Optional: start the audio automatically and run at Windows login.
