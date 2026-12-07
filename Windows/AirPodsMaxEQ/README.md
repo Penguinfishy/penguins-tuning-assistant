@@ -1,21 +1,32 @@
 # AirPods Max EQ (Windows)
 
-A small tray app that flattens the AirPods Max frequency response. Windows sends its
-audio into a virtual audio cable. The app reads it from the cable, applies a correction
-curve, and plays the result on the AirPods Max.
+A small tray app that flattens the AirPods Max frequency response, built for hearing the
+difference with EQ on and off.
+
+In Windows, the EQ appears as an output device called **"AirPods Max EQ"**. Underneath,
+that device is a free virtual audio cable that the app renames. Everything Windows plays
+goes into it, then through the EQ, then out to the AirPods. The EQ is the last step
+before the headphones.
 
 ```
-apps ──► CABLE Input ══ VB-Cable ══► CABLE Output ──► [AirPodsMaxEQ] ──► AirPods Max
-         (default playback device)                       EQ on/off
+apps ──► "AirPods Max EQ" (VB-Cable playback side) ══► cable recording side ──► [EQ] ──► AirPods Max
 ```
+
+A Windows app can't create a real output device on its own. That takes a signed kernel
+audio driver. VB-Cable is such a driver, and this app sits behind it.
 
 ## Setup (one time)
 
 1. Install **VB-Audio Virtual Cable** (free): https://vb-audio.com/Cable/ and reboot.
 2. Pair the AirPods Max with the PC.
-3. In Windows Sound settings, set **CABLE Input** as the default playback device.
-4. Run `AirPodsMaxEQ.exe`. Set **From** to `CABLE Output` and **To** to the AirPods Max
-   (both are usually selected automatically), then press **Start audio**.
+3. Run `AirPodsMaxEQ.exe` and press **Name the cable "AirPods Max EQ"**.
+4. Press **Start audio**. While the app runs, it makes "AirPods Max EQ" the Windows
+   output. On Stop or Exit, it puts the AirPods back. You can also pick
+   "AirPods Max EQ" from Windows' output list yourself.
+
+The **EQ device** list only shows virtual cables, never microphones. The **To** list
+only shows real outputs, and prefers the AirPods' stereo device over the low-quality
+"Hands-Free" one.
 
 ## Using it
 

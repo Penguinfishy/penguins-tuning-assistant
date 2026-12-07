@@ -21,6 +21,8 @@ public sealed class MainForm : Form
     readonly Button startBtn = new() { Text = "Start audio", Width = 120, Height = 32 };
     readonly Label status = new() { AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = Color.DimGray };
     readonly CheckBox autoStart = new() { Text = "Start audio automatically when the app opens", AutoSize = true };
+    readonly CheckBox autoRoute = new() { Text = "While running, make \"" + Routing.EqDeviceName + "\" the Windows output (puts the AirPods back on stop/exit)", AutoSize = true };
+    readonly LinkLabel getCable = new() { Text = "No virtual cable found: install VB-Audio Virtual Cable (free), reboot, then press ↻", AutoSize = true, Visible = false };
     readonly CheckBox runAtLogin = new() { Text = "Run when Windows starts (in the tray)", AutoSize = true };
     readonly NotifyIcon tray = new() { Text = "AirPods Max EQ" };
     readonly ToolStripMenuItem trayToggle = new("EQ on");
@@ -34,8 +36,8 @@ public sealed class MainForm : Form
         startHidden = minimized;
         Text = "AirPods Max EQ";
         Font = new Font("Segoe UI", 9.5f);
-        ClientSize = new Size(600, 640);
-        MinimumSize = new Size(520, 600);
+        ClientSize = new Size(640, 700);
+        MinimumSize = new Size(560, 660);
         Padding = new Padding(12);
         Icon = iconOn;
 
@@ -53,7 +55,7 @@ public sealed class MainForm : Form
         devices.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         devices.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         var refresh = new Button { Text = "↻", Width = 32, Height = 26 };
-        devices.Controls.Add(new Label { Text = "From (virtual cable):", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+        devices.Controls.Add(new Label { Text = "EQ device (cable):", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
         devices.Controls.Add(inputBox, 1, 0);
         devices.Controls.Add(refresh, 2, 0);
         devices.Controls.Add(new Label { Text = "To (AirPods Max):", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 1);
@@ -64,11 +66,15 @@ public sealed class MainForm : Form
         runRow.Controls.Add(status);
         status.Margin = new Padding(8, 9, 0, 0);
 
-        var opts = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 54, FlowDirection = FlowDirection.TopDown };
+        var opts = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 104, FlowDirection = FlowDirection.TopDown };
+        opts.Controls.Add(getCable);
+        opts.Controls.Add(autoRoute);
         opts.Controls.Add(autoStart);
         opts.Controls.Add(runAtLogin);
 
         var tools = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38 };
+        var renameBtn = new Button { Text = "Name the cable \"" + Routing.EqDeviceName + "\"", AutoSize = true };
+        tools.Controls.Add(renameBtn);
         var soundBtn = new Button { Text = "Windows sound settings…", AutoSize = true };
         var apoBtn = new Button { Text = "Export Equalizer APO config…", AutoSize = true };
         tools.Controls.Add(soundBtn);
@@ -77,8 +83,8 @@ public sealed class MainForm : Form
         var help = new Label
         {
             Dock = DockStyle.Top, Height = 64, ForeColor = Color.DimGray,
-            Text = "Setup: set Windows' default playback device to \"CABLE Input\" (VB-Audio Virtual Cable), " +
-                   "pick \"CABLE Output\" above and the AirPods Max as the output, then press Start.\n" +
+            Text = "Windows apps → \"" + Routing.EqDeviceName + "\" (the virtual cable) → this EQ → AirPods Max. " +
+                   "Press Start and all Windows audio goes through the EQ; it is the last step before the headphones.\n" +
                    "Ctrl+Alt+E flips EQ on/off from anywhere. Both settings play at the same loudness, so the comparison is fair."
         };
 
@@ -109,10 +115,13 @@ public sealed class MainForm : Form
         refresh.Click += (_, _) => LoadDevices();
         startBtn.Click += (_, _) => { if (engine.Running) StopAudio(); else StartAudio(); };
         autoStart.CheckedChanged += (_, _) => settings.AutoStart = autoStart.Checked;
+        autoRoute.CheckedChanged += (_, _) => settings.AutoRoute = autoRoute.Checked;
+        renameBtn.Click += (_, _) => RenameCable();
+        getCable.LinkClicked += (_, _) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://vb-audio.com/Cable/") { UseShellExecute = true });
         runAtLogin.CheckedChanged += (_, _) => SetRunAtLogin(runAtLogin.Checked);
         soundBtn.Click += (_, _) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("mmsys.cpl") { UseShellExecute = true });
         apoBtn.Click += (_, _) => ExportApo();
-        engine.Stopped += msg => BeginInvoke(() => { UpdateRunState(); status.Text = msg; status.ForeColor = Color.Firebrick; });
+        engine.Stopped += msg => BeginInvoke(() => { RestoreDefault(); UpdateRunState(); status.Text = msg; status.ForeColor = Color.Firebrick; });
 
         // ---- initial state ----
         engine.EqEnabled = settings.EqOn;
@@ -120,6 +129,7 @@ public sealed class MainForm : Form
         engine.Intensity = graph.Intensity = intensity.Value / 100.0;
         intensityLbl.Text = intensity.Value + "%";
         autoStart.Checked = settings.AutoStart;
+        autoRoute.Checked = settings.AutoRoute;
         using (var k = Registry.CurrentUser.OpenSubKey(RunKey))
             runAtLogin.Checked = k?.GetValue("AirPodsMaxEQ") != null;
         LoadDevices();
@@ -134,6 +144,8 @@ public sealed class MainForm : Form
             status.Text = "(Ctrl+Alt+E is taken by another app)";
         if (settings.AutoStart && inputBox.SelectedItem != null && outputBox.SelectedItem != null)
             StartAudio();
+        else
+            RestoreDefault(); // e.g. after a crash left Windows pointed at the cable
         if (startHidden) BeginInvoke(() => Hide());
     }
 
@@ -160,9 +172,10 @@ public sealed class MainForm : Form
             }
             return;
         }
+        engine.Dispose();
+        RestoreDefault();
         settings.Save();
         UnregisterHotKey(Handle, HotkeyId);
-        engine.Dispose();
         tray.Visible = false;
         tray.Dispose();
         base.OnFormClosing(e);
@@ -199,17 +212,72 @@ public sealed class MainForm : Form
 
     void LoadDevices()
     {
-        Fill(inputBox, AudioEngine.List(DataFlow.Capture), settings.InputId, "CABLE Output");
-        Fill(outputBox, AudioEngine.List(DataFlow.Render), settings.OutputId, "AirPods");
+        // Input: only virtual cables (never a microphone). Output: only real devices (never the cable).
+        var caps = AudioEngine.List(DataFlow.Capture).Where(Routing.IsVirtual).ToList();
+        var outs = AudioEngine.List(DataFlow.Render).Where(d => !Routing.IsVirtual(d)).ToList();
+        Fill(inputBox, caps, settings.InputId, new[] { "VB-Audio Virtual Cable", "CABLE Output" });
+        // prefer the AirPods' stereo endpoint over the low-quality Hands-Free one
+        Fill(outputBox, outs.OrderBy(d => d.FriendlyName.Contains("Hands-Free", StringComparison.OrdinalIgnoreCase)).ToList(),
+             settings.OutputId, new[] { "AirPods" });
+        getCable.Visible = caps.Count == 0;
 
-        static void Fill(ComboBox box, List<MMDevice> devs, string? savedId, string hint)
+        static void Fill(ComboBox box, List<MMDevice> devs, string? savedId, string[] hints)
         {
             box.Items.Clear();
             foreach (var d in devs) { box.Items.Add(new DeviceItem(d.ID, d.FriendlyName)); d.Dispose(); }
             var items = box.Items.Cast<DeviceItem>().ToList();
             box.SelectedItem = items.FirstOrDefault(i => i.Id == savedId)
-                ?? items.FirstOrDefault(i => i.Name.Contains(hint, StringComparison.OrdinalIgnoreCase))
+                ?? hints.Select(h => items.FirstOrDefault(i => i.Name.Contains(h, StringComparison.OrdinalIgnoreCase))).FirstOrDefault(i => i != null)
                 ?? items.FirstOrDefault();
+        }
+    }
+
+    /// <summary>Point Windows' default output at the cable (= the EQ), remembering what it was.</summary>
+    void RouteToEq(string captureId)
+    {
+        using var cable = Routing.CablePlaybackFor(captureId);
+        if (cable == null) throw new InvalidOperationException("Couldn't find the playback side of the virtual cable.");
+        var current = Routing.DefaultOutputId();
+        if (current != null && current != cable.ID)
+        {
+            settings.PreviousDefaultId = current;
+            settings.Save();
+        }
+        if (current != cable.ID) Routing.SetDefaultOutput(cable.ID);
+    }
+
+    /// <summary>If the Windows default is still the cable, put the previous device (usually the AirPods) back.</summary>
+    void RestoreDefault()
+    {
+        if (!settings.AutoRoute || settings.InputId == null) return;
+        try
+        {
+            using var cable = Routing.CablePlaybackFor(settings.InputId);
+            if (cable == null || Routing.DefaultOutputId() != cable.ID) return;
+            string? back = settings.PreviousDefaultId is { } p && p != cable.ID && Routing.IsActive(p) ? p
+                         : settings.OutputId is { } o && Routing.IsActive(o) ? o : null;
+            if (back != null) Routing.SetDefaultOutput(back);
+        }
+        catch { }
+    }
+
+    void RenameCable()
+    {
+        if (inputBox.SelectedItem is not DeviceItem inp) { status.Text = "No virtual cable found."; return; }
+        try
+        {
+            using var cable = Routing.CablePlaybackFor(inp.Id) ?? throw new InvalidOperationException("cable not found");
+            Routing.Rename(cable.ID, Routing.EqDeviceName);
+            LoadDevices();
+            status.Text = "Renamed. Pick \"" + Routing.EqDeviceName + "\" in Windows' output list any time.";
+            status.ForeColor = Color.FromArgb(0, 130, 70);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this,
+                "Windows wouldn't let the app rename it (" + ex.Message + ").\n\nTo rename it yourself: Sound settings → " +
+                "\"CABLE Input\" → Properties → change the name to \"" + Routing.EqDeviceName + "\".",
+                "Rename", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }
 
@@ -220,23 +288,19 @@ public sealed class MainForm : Form
             status.Text = "Pick both devices first.";
             return;
         }
-        if (outp.Name.Contains("CABLE", StringComparison.OrdinalIgnoreCase))
-        {
-            status.Text = "Output must be the AirPods, not the cable (that would loop).";
-            status.ForeColor = Color.Firebrick;
-            return;
-        }
         try
         {
             engine.Start(inp.Id, outp.Id);
+            if (settings.AutoRoute) RouteToEq(inp.Id);
             settings.InputId = inp.Id;
             settings.OutputId = outp.Id;
             settings.Save();
-            status.Text = "Running · " + engine.FormatInfo;
+            status.Text = "Running · " + engine.FormatInfo + (settings.AutoRoute ? " · all Windows audio → EQ" : "");
             status.ForeColor = Color.FromArgb(0, 130, 70);
         }
         catch (Exception ex)
         {
+            engine.Stop();
             status.Text = "Couldn't start: " + ex.Message;
             status.ForeColor = Color.Firebrick;
         }
@@ -246,6 +310,7 @@ public sealed class MainForm : Form
     void StopAudio()
     {
         engine.Stop();
+        RestoreDefault();
         status.Text = "Stopped";
         status.ForeColor = Color.DimGray;
         UpdateRunState();

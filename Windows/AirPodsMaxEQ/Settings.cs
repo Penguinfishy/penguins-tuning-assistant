@@ -9,6 +9,9 @@ public sealed class Settings
     public bool EqOn { get; set; } = true;
     public int Intensity { get; set; } = 100;
     public bool AutoStart { get; set; } = true;
+    public bool AutoRoute { get; set; } = true;
+    /// <summary>The Windows default output before we switched it to the cable; restored on stop/exit.</summary>
+    public string? PreviousDefaultId { get; set; }
 
     static string PathName => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AirPodsMaxEQ", "settings.json");
